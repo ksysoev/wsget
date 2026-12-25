@@ -551,6 +551,52 @@ func (_c *MockExecutionContext_SendRequest_Call) RunAndReturn(run func(string) e
 	return _c
 }
 
+// Sleep provides a mock function with given fields: d
+func (_m *MockExecutionContext) Sleep(d time.Duration) error {
+	ret := _m.Called(d)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Sleep")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(time.Duration) error); ok {
+		r0 = rf(d)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockExecutionContext_Sleep_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Sleep'
+type MockExecutionContext_Sleep_Call struct {
+	*mock.Call
+}
+
+// Sleep is a helper method to define mock.On call
+//   - d time.Duration
+func (_e *MockExecutionContext_Expecter) Sleep(d interface{}) *MockExecutionContext_Sleep_Call {
+	return &MockExecutionContext_Sleep_Call{Call: _e.mock.On("Sleep", d)}
+}
+
+func (_c *MockExecutionContext_Sleep_Call) Run(run func(d time.Duration)) *MockExecutionContext_Sleep_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(time.Duration))
+	})
+	return _c
+}
+
+func (_c *MockExecutionContext_Sleep_Call) Return(_a0 error) *MockExecutionContext_Sleep_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockExecutionContext_Sleep_Call) RunAndReturn(run func(time.Duration) error) *MockExecutionContext_Sleep_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WaitForResponse provides a mock function with given fields: timeout
 func (_m *MockExecutionContext) WaitForResponse(timeout time.Duration) (Message, error) {
 	ret := _m.Called(timeout)

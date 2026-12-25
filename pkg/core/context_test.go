@@ -568,6 +568,65 @@ func TestExecutionContext_Ping_ContextCancelled(t *testing.T) {
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 }
 
+func TestExecutionContext_Sleep_FullDuration(t *testing.T) {
+	const duration = 50 * time.Millisecond
+
+	excCtx := newExecutionContext(t.Context(), &CLI{}, nil)
+
+	start := time.Now()
+	err := excCtx.Sleep(duration)
+	elapsed := time.Since(start)
+
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, elapsed, duration)
+	assert.Less(t, elapsed, 5*time.Second)
+}
+
+func TestExecutionContext_Sleep_ContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	excCtx := newExecutionContext(ctx, &CLI{}, nil)
+
+	timer := time.AfterFunc(20*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	start := time.Now()
+	err := excCtx.Sleep(time.Minute)
+	elapsed := time.Since(start)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	assert.EqualError(t, err, "sleep interrupted: context canceled")
+	assert.Less(t, elapsed, 5*time.Second)
+}
+
+func TestExecutionContext_Sleep_ContextAlreadyCancelled(t *testing.T) {
+	tests := []struct {
+		name     string
+		duration time.Duration
+	}{
+		{name: "zero duration", duration: 0},
+		{name: "long duration", duration: time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			excCtx := newExecutionContext(ctx, &CLI{}, nil)
+
+			start := time.Now()
+			err := excCtx.Sleep(tt.duration)
+			elapsed := time.Since(start)
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Less(t, elapsed, 5*time.Second)
+		})
+	}
+}
+
 func TestExecutionContext_SendBinaryRequest(t *testing.T) {
 	t.Parallel()
 

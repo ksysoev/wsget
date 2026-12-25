@@ -347,11 +347,10 @@ func NewSleepCommand(duration time.Duration) *SleepCommand {
 }
 
 // Execute executes the SleepCommand and returns a core.Executer and an error.
-// It sleeps for the specified duration.
-func (c *SleepCommand) Execute(_ core.ExecutionContext) (core.Executer, error) {
-	time.Sleep(c.duration)
-
-	return nil, nil
+// It waits for the specified duration through exCtx, so the wait ends early when the session is cancelled.
+// It returns the error of exCtx.Sleep unchanged; the returned core.Executer is always nil.
+func (c *SleepCommand) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
+	return nil, exCtx.Sleep(c.duration)
 }
 
 type PingCommand struct{}

@@ -142,6 +142,27 @@ func (c *executionContext) WaitForResponse(timeout time.Duration) (Message, erro
 	}
 }
 
+// Sleep waits for the given duration or until the session context is cancelled.
+// It takes d of type time.Duration, the time to wait.
+// It returns nil after the full wait, and an error that wraps the context error
+// if the context is cancelled before or during the wait.
+func (c *executionContext) Sleep(d time.Duration) error {
+	// Checked first so that a cancelled context always wins, even for a zero duration.
+	if err := c.ctx.Err(); err != nil {
+		return fmt.Errorf("sleep interrupted: %w", err)
+	}
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return nil
+	case <-c.ctx.Done():
+		return fmt.Errorf("sleep interrupted: %w", c.ctx.Err())
+	}
+}
+
 // EditorMode allows the user to edit text in an editor with a provided initial buffer.
 // It takes initBuffer of type string, which initializes the editor with existing content.
 // It returns a string containing the final edited content and an error if the editing process fails.

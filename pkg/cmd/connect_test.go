@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/ksysoev/wsget/pkg/core/command"
 	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func createEchoWSHandler() http.HandlerFunc {
@@ -429,6 +431,113 @@ func TestRunConnectCmd_ListenOnlyWhenInputDisabled(t *testing.T) {
 			assert.Greater(t, second, first, "second message is not printed after the first: %q", stdout)
 			assert.NotContains(t, stdout, "->", "request prompt must not be written")
 			assert.NotContains(t, stdout, "\x1b[", "no escape sequence must be written")
+		})
+	}
+}
+
+// createNotifyWSHandler returns a handler that closes started once the first client
+// message arrives and then keeps reading until the connection ends.
+func createNotifyWSHandler(started chan<- struct{}) http.HandlerFunc {
+	var once sync.Once
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = c.CloseNow() }()
+
+		for {
+			if _, _, err := c.Read(r.Context()); err != nil {
+				return
+			}
+
+			once.Do(func() { close(started) })
+		}
+	})
+}
+
+func TestRunConnectCmd_CancelledDuringSleep(t *testing.T) {
+	tests := []struct {
+		name   string
+		macro  string
+		script string
+	}{
+		{
+			name:   "sleep in input file",
+			script: "- send started\n- sleep 60\n",
+		},
+		{
+			name:   "repeated sleep in input file",
+			script: "- send started\n- repeat 3 sleep 60\n",
+		},
+		{
+			name:   "sleep in macro",
+			macro:  "version: \"1\"\ndomains:\n    - 127.0.0.1\nmacro:\n    nap:\n        - send started\n        - sleep 60\n",
+			script: "- nap\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			started := make(chan struct{})
+
+			server := httptest.NewServer(createNotifyWSHandler(started))
+			defer server.Close()
+
+			configDir := t.TempDir()
+
+			if tt.macro != "" {
+				require.NoError(t, os.Mkdir(filepath.Join(configDir, macroDir), configDirMode))
+				require.NoError(t, os.WriteFile(filepath.Join(configDir, macroDir, "nap.yaml"), []byte(tt.macro), 0o600))
+			}
+
+			scriptPath := filepath.Join(t.TempDir(), "script.yaml")
+			require.NoError(t, os.WriteFile(scriptPath, []byte(tt.script), 0o600))
+
+			args := &flags{
+				waitResponse: -1,
+				noInput:      true,
+				inputFile:    scriptPath,
+				configDir:    configDir,
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			wasStarted := make(chan bool, 1)
+
+			// The session is cancelled once the script has reached its sleep: the request
+			// sent just before it has arrived, and the sleep gets a moment to begin.
+			go func() {
+				select {
+				case <-started:
+					time.Sleep(50 * time.Millisecond)
+
+					wasStarted <- true
+				case <-time.After(10 * time.Second):
+					wasStarted <- false
+				}
+
+				cancel()
+			}()
+
+			var (
+				err     error
+				elapsed time.Duration
+			)
+
+			stdout, _ := captureOutput(t, func() {
+				start := time.Now()
+				err = runConnectCmd(ctx, args, []string{"ws://" + server.Listener.Addr().String()})
+				elapsed = time.Since(start)
+			})
+
+			assert.NoError(t, err)
+			assert.True(t, <-wasStarted, "the script must reach the sleep before the session is cancelled")
+			assert.Less(t, elapsed, 5*time.Second, "sleep must stop on cancellation")
+			assert.NotContains(t, stdout, "Error:", "an interrupted sleep is not an error")
 		})
 	}
 }
