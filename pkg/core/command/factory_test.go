@@ -322,3 +322,38 @@ func TestFactory_Create(t *testing.T) {
 		})
 	}
 }
+
+func TestFactory_Create_RepeatErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{
+			name:    "times without sub-command",
+			raw:     "repeat 5",
+			wantErr: "not enough arguments for repeat command: repeat 5",
+		},
+		{
+			name:    "invalid times without sub-command",
+			raw:     "repeat abc",
+			wantErr: "invalid repeat times: abc",
+		},
+		{
+			name:    "times with trailing space",
+			raw:     "repeat 5 ",
+			wantErr: errEmptyCommandMsg,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewFactory(nil)
+
+			got, err := f.Create(tt.raw)
+
+			assert.EqualError(t, err, tt.wantErr)
+			assert.Nil(t, got)
+		})
+	}
+}
