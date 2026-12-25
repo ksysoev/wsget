@@ -2,13 +2,18 @@ package macro
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDownload(t *testing.T) {
@@ -92,7 +97,7 @@ macro:
 				url = tt.url
 			}
 
-			err := Download(filepath.Join(tmpDir, tt.filepath), url)
+			err := Download(context.Background(), filepath.Join(tmpDir, tt.filepath), url)
 
 			if tt.expectedErr != "" {
 				assert.ErrorContains(t, err, tt.expectedErr)
@@ -101,4 +106,123 @@ macro:
 			}
 		})
 	}
+}
+
+// newStallingServer starts a test server that stalls every request until the client gives up.
+// With sendHeaders it first sends the status line and the start of a valid macro file, so the stall
+// happens while the client reads the body; without it the client waits for the response headers.
+// It returns the server's URL and a channel that is closed when the first request arrives.
+func newStallingServer(t *testing.T, sendHeaders bool) (url string, started <-chan struct{}) {
+	t.Helper()
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+
+	var once sync.Once
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sendHeaders {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "version: 1\n")
+
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+
+		once.Do(func() { close(reached) })
+
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+
+	t.Cleanup(func() {
+		close(release)
+		httpServ.Close()
+	})
+
+	return httpServ.URL, reached
+}
+
+func TestDownload_StallingServer(t *testing.T) {
+	tests := []struct {
+		name        string
+		sendHeaders bool
+	}{
+		{name: "stalls before the response headers"},
+		{name: "stalls while sending the body", sendHeaders: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+", context cancelled", func(t *testing.T) {
+			url, started := newStallingServer(t, tt.sendHeaders)
+			path := filepath.Join(t.TempDir(), "macro.yaml")
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			done := make(chan error, 1)
+
+			go func() { done <- download(ctx, path, url, time.Minute) }()
+
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "the request did not reach the server")
+			}
+
+			cancel()
+
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.Canceled)
+				assert.ErrorContains(t, err, "fail to download macro")
+				assert.NotErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "download did not stop after the context was cancelled")
+			}
+
+			assert.NoFileExists(t, path)
+		})
+
+		t.Run(tt.name+", time limit expired", func(t *testing.T) {
+			url, _ := newStallingServer(t, tt.sendHeaders)
+			path := filepath.Join(t.TempDir(), "macro.yaml")
+
+			done := make(chan error, 1)
+
+			go func() { done <- download(context.Background(), path, url, 100*time.Millisecond) }()
+
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.ErrorContains(t, err, "fail to download macro: timed out after 100ms")
+				assert.NotErrorIs(t, err, context.Canceled)
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "download did not stop after the time limit")
+			}
+
+			assert.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestDownload_SavesFile(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	path := filepath.Join(t.TempDir(), "macro.yaml")
+
+	require.NoError(t, Download(context.Background(), path, httpServ.URL))
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "example.com")
+	assert.Contains(t, string(saved), httpServ.URL)
 }

@@ -2,10 +2,17 @@ package cmd
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRunMacroDownloadCommand_NoUrl(t *testing.T) {
@@ -42,4 +49,75 @@ func TestRunMacroDownloadCommand(t *testing.T) {
 
 	// Assert
 	assert.ErrorContains(t, err, "macro URL is required")
+}
+
+func TestRunMacroDownloadCommand_Success(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	configDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(configDir, macroDir), 0o700))
+
+	name := "test.yaml"
+
+	err := runMacroDownloadCommand(context.Background(), &flags{configDir: configDir}, &name, []string{httpServ.URL})
+	require.NoError(t, err)
+
+	saved, err := os.ReadFile(filepath.Join(configDir, macroDir, name))
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "example.com")
+}
+
+func TestRunMacroDownloadCommand_Interrupted(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+
+	t.Cleanup(func() {
+		close(release)
+		httpServ.Close()
+	})
+
+	configDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(configDir, macroDir), 0o700))
+
+	name := "test.yaml"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- runMacroDownloadCommand(ctx, &flags{configDir: configDir}, &name, []string{httpServ.URL})
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the request did not reach the server")
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "download did not stop after the context was cancelled")
+	}
+
+	assert.NoFileExists(t, filepath.Join(configDir, macroDir, name))
 }
