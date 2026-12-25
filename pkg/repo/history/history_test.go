@@ -411,6 +411,9 @@ func TestHistory_RoundTrip(t *testing.T) {
 		{name: "BackslashBeforeRealNewline", request: "one\\\ntwo"},
 		{name: "LiteralBackslashNAndRealNewline", request: "{\n  \"msg\": \"line1\\nline2\"\n}"},
 		{name: "SameAsHeader", request: formatHeader},
+		{name: "InteriorCarriageReturnAndTab", request: "one\r\ttwo"},
+		{name: "BackslashBeforeSpace", request: `one\ two`},
+		{name: "BackslashBeforeTab", request: "one\\\ttwo"},
 	}
 
 	for _, tt := range tests {
@@ -551,9 +554,14 @@ func TestHistory_readRequests(t *testing.T) {
 			expected: []string{"one", formatHeader, `a\\b`},
 		},
 		{
-			name:     "HeaderAfterBlankLineIsARequest",
-			reader:   strings.NewReader("\n" + formatHeader + "\n"),
-			expected: []string{formatHeader},
+			name:     "HeaderAfterBlankLines",
+			reader:   strings.NewReader("\n  \n" + formatHeader + "\n" + `a\\b`),
+			expected: []string{`a\b`},
+		},
+		{
+			name:     "HeaderAndRequestsWithCRLF",
+			reader:   strings.NewReader(formatHeader + "\r\n" + `one\\ntwo` + "\r\n" + `three\nfour` + "\r\n"),
+			expected: []string{`one\ntwo`, "three\nfour"},
 		},
 		{
 			name:     "ReadErrorAfterData",

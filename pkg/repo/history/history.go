@@ -73,7 +73,7 @@ func LoadFromFile(fileName string) (*History, error) {
 }
 
 // readRequests reads requests from r, one per line, and adds them to the history.
-// When the first line is the format header, the lines after it are decoded with unescapeRequest.
+// When the first non-blank line is the format header, the lines after it are decoded with unescapeRequest.
 // Without the header the input is in the older format, where only newlines were escaped:
 // every "\n" in a line is read as a newline and other backslashes are kept.
 // The last line is added even when it has no trailing newline.
@@ -82,8 +82,9 @@ func LoadFromFile(fileName string) (*History, error) {
 func (h *History) readRequests(r io.Reader) error {
 	reader := bufio.NewReader(r)
 	decode := unescapeLegacyRequest
+	first := true // no non-blank line has been read yet
 
-	for first := true; ; first = false {
+	for {
 		line, err := reader.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
@@ -92,10 +93,14 @@ func (h *History) readRequests(r io.Reader) error {
 		line = strings.TrimSpace(line)
 
 		switch {
+		case line == "":
 		case first && line == formatHeader:
 			decode = unescapeRequest
-		case line != "":
+			first = false
+		default:
 			h.AddRequest(decode(line))
+
+			first = false
 		}
 
 		if err != nil {
