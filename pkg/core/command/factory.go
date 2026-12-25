@@ -93,27 +93,12 @@ func createPrint(raw string, parts []string) (core.Executer, error) {
 		return nil, fmt.Errorf("not enough arguments for print command: %s", raw)
 	}
 
-	msgType, err := parseMsgType(args[0])
+	msgType, err := core.ParseMessageType(args[0])
 	if err != nil {
 		return nil, err
 	}
 
 	return NewPrintMsg(core.Message{Type: msgType, Data: args[1]}), nil
-}
-
-func parseMsgType(s string) (core.MessageType, error) {
-	switch s {
-	case "Request":
-		return core.Request, nil
-	case "Response":
-		return core.Response, nil
-	case "RequestBinary":
-		return core.RequestBinary, nil
-	case "ResponseBinary":
-		return core.ResponseBinary, nil
-	default:
-		return 0, fmt.Errorf("invalid message type: %s", s)
-	}
 }
 
 func createWait(parts []string) (core.Executer, error) {

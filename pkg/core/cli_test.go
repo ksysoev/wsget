@@ -1062,3 +1062,36 @@ func TestCLI_Run_PingWithPendingMessages_RealConnection(t *testing.T) {
 		require.FailNow(t, "connection did not stop")
 	}
 }
+
+func TestParseMessageType(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		wantErr  string
+		expected MessageType
+	}{
+		{name: "Request type", input: "Request", expected: Request},
+		{name: "Response type", input: "Response", expected: Response},
+		{name: "RequestBinary type", input: "RequestBinary", expected: RequestBinary},
+		{name: "ResponseBinary type", input: "ResponseBinary", expected: ResponseBinary},
+		{name: "Unknown name", input: "Invalid", wantErr: "invalid message type: Invalid"},
+		{name: "Name of an undefined type", input: "Not defined", wantErr: "invalid message type: Not defined"},
+		{name: "Wrong case", input: "request", wantErr: "invalid message type: request"},
+		{name: "Empty name", input: "", wantErr: "invalid message type: "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := ParseMessageType(tt.input)
+
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, result)
+			assert.Equal(t, tt.input, result.String())
+		})
+	}
+}

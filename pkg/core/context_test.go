@@ -357,7 +357,7 @@ func TestExecutionContext_FormatMessage(t *testing.T) {
 			noColor: true,
 			setupCLI: func() *CLI {
 				mockFormatter := NewMockFormater(t)
-				mockFormatter.EXPECT().FormatForFile("Response", "File formatting").Return("Formatted for file", nil)
+				mockFormatter.EXPECT().FormatForFile(Response, "File formatting").Return("Formatted for file", nil)
 
 				return &CLI{
 					formater: mockFormatter,
@@ -372,7 +372,7 @@ func TestExecutionContext_FormatMessage(t *testing.T) {
 			noColor: true,
 			setupCLI: func() *CLI {
 				mockFormatter := NewMockFormater(t)
-				mockFormatter.EXPECT().FormatForFile("Request", "File error case").Return("", fmt.Errorf("formatting error"))
+				mockFormatter.EXPECT().FormatForFile(Request, "File error case").Return("", fmt.Errorf("formatting error"))
 
 				return &CLI{
 					formater: mockFormatter,
@@ -387,7 +387,7 @@ func TestExecutionContext_FormatMessage(t *testing.T) {
 			noColor: false,
 			setupCLI: func() *CLI {
 				mockFormatter := NewMockFormater(t)
-				mockFormatter.EXPECT().FormatMessage("Response", "Colored message").Return("Formatted with color", nil)
+				mockFormatter.EXPECT().FormatMessage(Response, "Colored message").Return("Formatted with color", nil)
 
 				return &CLI{
 					formater: mockFormatter,
@@ -402,7 +402,7 @@ func TestExecutionContext_FormatMessage(t *testing.T) {
 			noColor: false,
 			setupCLI: func() *CLI {
 				mockFormatter := NewMockFormater(t)
-				mockFormatter.EXPECT().FormatMessage("Request", "Colored error case").Return("", fmt.Errorf("color formatting error"))
+				mockFormatter.EXPECT().FormatMessage(Request, "Colored error case").Return("", fmt.Errorf("color formatting error"))
 
 				return &CLI{
 					formater: mockFormatter,
