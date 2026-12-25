@@ -935,6 +935,38 @@ func TestCLI_Run_CancelledDuringPing(t *testing.T) {
 	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 }
 
+func TestCLI_Run_CancelledDuringSleep(t *testing.T) {
+	wsConn := NewMockConnectionHandler(t)
+	wsConn.EXPECT().SetOnMessage(mock.Anything)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// No expectations: nothing is printed once the run is interrupted.
+	factory := NewMockCommandFactory(t)
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+	sleep := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+		// Cancelled only once the command runs, so the sleep itself is interrupted.
+		timer := time.AfterFunc(20*time.Millisecond, cancel)
+		defer timer.Stop()
+
+		return nil, exCtx.Sleep(time.Minute)
+	})
+
+	start := time.Now()
+	err := cli.Run(ctx, RunOptions{Commands: []Executer{sleep}})
+	elapsed := time.Since(start)
+
+	// The caller treats an error that wraps context.Canceled as a clean exit.
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, elapsed, 5*time.Second)
+}
+
 // TestCLI_Run_PingWithPendingMessages_RealConnection runs a ping over a real
 // connection whose read loop is busy delivering messages the server sent first.
 func TestCLI_Run_PingWithPendingMessages_RealConnection(t *testing.T) {

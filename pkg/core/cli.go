@@ -66,6 +66,10 @@ type ExecutionContext interface {
 	BinaryMode(initBuffer string) (string, error)
 	CreateCommand(raw string) (Executer, error)
 	Ping() error
+	// Sleep waits for d or until the session context is cancelled.
+	// It returns nil after the full wait and an error that wraps the context
+	// error when the wait is cut short.
+	Sleep(d time.Duration) error
 }
 
 type Editor interface {

@@ -333,7 +333,10 @@ func TestSequence_Execute(t *testing.T) {
 			mockExecutionCtx: func(t *testing.T) core.ExecutionContext {
 				t.Helper()
 
-				return core.NewMockExecutionContext(t)
+				exCtx := core.NewMockExecutionContext(t)
+				exCtx.EXPECT().Sleep(time.Millisecond).Return(nil).Times(2)
+
+				return exCtx
 			},
 		},
 		{
@@ -349,8 +352,10 @@ func TestSequence_Execute(t *testing.T) {
 
 				exCtx := core.NewMockExecutionContext(t)
 
+				exCtx.EXPECT().Sleep(time.Millisecond).Return(nil).Once()
 				exCtx.EXPECT().CommandMode("").Return("sleep 0", nil)
 				exCtx.EXPECT().CreateCommand("sleep 0").Return(NewSleepCommand(0), nil)
+				exCtx.EXPECT().Sleep(time.Duration(0)).Return(nil).Once()
 
 				return exCtx
 			},
@@ -407,7 +412,10 @@ func TestRepeat_Execute(t *testing.T) {
 			mockExecutionContext: func(t *testing.T) core.ExecutionContext {
 				t.Helper()
 
-				return core.NewMockExecutionContext(t)
+				exCtx := core.NewMockExecutionContext(t)
+				exCtx.EXPECT().Sleep(1 * time.Millisecond).Return(nil).Once()
+
+				return exCtx
 			},
 		},
 		{
@@ -418,7 +426,25 @@ func TestRepeat_Execute(t *testing.T) {
 			mockExecutionContext: func(t *testing.T) core.ExecutionContext {
 				t.Helper()
 
-				return core.NewMockExecutionContext(t)
+				exCtx := core.NewMockExecutionContext(t)
+				exCtx.EXPECT().Sleep(1 * time.Millisecond).Return(nil).Times(3)
+
+				return exCtx
+			},
+		},
+		{
+			name:        "SleepInterruptedStopsRepeat",
+			times:       3,
+			subCommand:  NewSleepCommand(time.Minute),
+			expectedErr: assert.AnError,
+			mockExecutionContext: func(t *testing.T) core.ExecutionContext {
+				t.Helper()
+
+				// The first sleep fails, so the remaining iterations must not run.
+				exCtx := core.NewMockExecutionContext(t)
+				exCtx.EXPECT().Sleep(time.Minute).Return(assert.AnError).Once()
+
+				return exCtx
 			},
 		},
 		{
@@ -472,17 +498,48 @@ func TestRepeat_Execute(t *testing.T) {
 }
 
 func TestSleep_Execute(t *testing.T) {
-	c := NewSleepCommand(1 * time.Millisecond)
+	t.Parallel()
 
-	start := time.Now()
-	_, err := c.Execute(nil)
+	tests := []struct {
+		sleepErr error
+		name     string
+		duration time.Duration
+	}{
+		{
+			name:     "WaitsThroughExecutionContext",
+			duration: 60 * time.Second,
+			sleepErr: nil,
+		},
+		{
+			name:     "ZeroDuration",
+			duration: 0,
+			sleepErr: nil,
+		},
+		{
+			name:     "SleepErrorIsPassedThrough",
+			duration: 60 * time.Second,
+			sleepErr: assert.AnError,
+		},
+	}
 
-	elapsed := time.Since(start)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.NoError(t, err)
+			exCtx := core.NewMockExecutionContext(t)
+			exCtx.EXPECT().Sleep(tt.duration).Return(tt.sleepErr).Once()
 
-	if elapsed < 1*time.Millisecond {
-		t.Errorf("Sleep.Execute() elapsed = %v, want >= 1ms", elapsed)
+			nextCmd, err := NewSleepCommand(tt.duration).Execute(exCtx)
+
+			assert.Nil(t, nextCmd)
+
+			if tt.sleepErr != nil {
+				assert.ErrorIs(t, err, tt.sleepErr)
+				assert.Equal(t, tt.sleepErr, err, "the error must not be wrapped")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
 	}
 }
 
