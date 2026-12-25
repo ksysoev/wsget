@@ -7,33 +7,27 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 )
 
 // downloadTimeout is the time limit for a whole macro download, from connecting to reading the last byte.
 const downloadTimeout = 30 * time.Second
 
-// macroDirMode is the mode of a macro directory that a download creates, the same one the connect command uses.
-const macroDirMode = 0o755
-
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
-// It takes ctx of type context.Context, path of type string and url of type string as inputs.
+// It takes ctx of type context.Context, filepath of type string and url of type string as inputs.
 // The download stops when ctx is cancelled or when it takes longer than 30 seconds.
-// The directory of the file is created when it is missing, but only once the macro is fetched and valid.
-// It returns an error if the download fails, the directory or the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
+// It returns an error if the download fails, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
-func Download(ctx context.Context, path, url string) error {
-	return download(ctx, path, url, downloadTimeout)
+func Download(ctx context.Context, filepath, url string) error {
+	return download(ctx, filepath, url, downloadTimeout)
 }
 
 // download downloads a macro configuration file from the specified URL and saves it to the given file path.
-// It takes ctx of type context.Context, path and url of type string, and timeout of type time.Duration,
+// It takes ctx of type context.Context, filepath and url of type string, and timeout of type time.Duration,
 // the time limit for the whole request, reading the response body included.
-// It creates the directory of path when it is missing, after the macro was fetched and validated.
-// It returns an error if ctx is cancelled, the time limit expires, the download fails, the directory or the file
-// cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
-func download(ctx context.Context, path, url string, timeout time.Duration) (err error) {
+// It returns an error if ctx is cancelled, the time limit expires, the download fails, the file cannot be created,
+// the YAML unmarshalling fails, or the macro version is unsupported.
+func download(ctx context.Context, filepath, url string, timeout time.Duration) (err error) {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -69,11 +63,7 @@ func download(ctx context.Context, path, url string, timeout time.Duration) (err
 		return fmt.Errorf("fail to create commands: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), macroDirMode); err != nil {
-		return fmt.Errorf("fail to create macro directory: %w", err)
-	}
-
-	file, err := os.Create(path)
+	file, err := os.Create(filepath)
 	if err != nil {
 		return fmt.Errorf("fail to create file: %w", err)
 	}

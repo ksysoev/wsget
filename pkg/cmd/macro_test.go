@@ -86,10 +86,17 @@ func TestRunMacroDownloadCommand_EmptyConfigDir(t *testing.T) {
 	err := runMacroDownloadCommand(context.Background(), &flags{configDir: configDir}, &name, []string{httpServ.URL})
 	require.NoError(t, err)
 
+	// The reference directory gets the same umask applied as the one the command creates.
+	reference := filepath.Join(t.TempDir(), "reference")
+	require.NoError(t, os.Mkdir(reference, configDirMode))
+
+	want, err := os.Stat(reference)
+	require.NoError(t, err)
+
 	info, err := os.Stat(filepath.Join(configDir, macroDir))
 	require.NoError(t, err)
 	assert.True(t, info.IsDir())
-	assert.Equal(t, os.FileMode(configDirMode), info.Mode().Perm())
+	assert.Equal(t, want.Mode().Perm(), info.Mode().Perm())
 
 	saved, err := os.ReadFile(filepath.Join(configDir, macroDir, name))
 	require.NoError(t, err)
