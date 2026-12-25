@@ -72,6 +72,30 @@ func TestRunMacroDownloadCommand_Success(t *testing.T) {
 	assert.Contains(t, string(saved), "example.com")
 }
 
+func TestRunMacroDownloadCommand_EmptyConfigDir(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	configDir := t.TempDir()
+	name := "test.yaml"
+
+	err := runMacroDownloadCommand(context.Background(), &flags{configDir: configDir}, &name, []string{httpServ.URL})
+	require.NoError(t, err)
+
+	info, err := os.Stat(filepath.Join(configDir, macroDir))
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+	assert.Equal(t, os.FileMode(configDirMode), info.Mode().Perm())
+
+	saved, err := os.ReadFile(filepath.Join(configDir, macroDir, name))
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "example.com")
+}
+
 func TestRunMacroDownloadCommand_Interrupted(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

@@ -53,10 +53,18 @@ macro:
 			expectedErr: "fail to download macro: yaml: unmarshal errors",
 		},
 		{
+			name:     "missing directory is created",
+			filepath: "macro/macro.yaml",
+			mockResp: &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(validConfig)),
+			},
+		},
+		{
 			name:        "file creation failure",
-			filepath:    "/invalid/path/macro.yaml",
+			filepath:    ".",
 			mockResp:    &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(validConfig))},
-			expectedErr: "no such file or directory",
+			expectedErr: "fail to create file",
 		},
 		{
 			name:     "fail get request",
@@ -103,6 +111,70 @@ macro:
 				assert.ErrorContains(t, err, tt.expectedErr)
 			} else {
 				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestDownload_MacroDirectory(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	tests := []struct {
+		name        string
+		body        string
+		expectedErr string
+		blockDir    bool
+		wantDir     bool
+	}{
+		{
+			name:    "valid macro creates the directory",
+			body:    validConfig,
+			wantDir: true,
+		},
+		{
+			name:        "invalid macro leaves no directory",
+			body:        "invalid yaml",
+			expectedErr: "fail to download macro: yaml: unmarshal errors",
+		},
+		{
+			name:        "directory cannot be created",
+			body:        validConfig,
+			blockDir:    true,
+			expectedErr: "fail to create macro directory",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			t.Cleanup(httpServ.Close)
+
+			dir := filepath.Join(t.TempDir(), "macro")
+			if tt.blockDir {
+				require.NoError(t, os.WriteFile(dir, nil, 0o600))
+			}
+
+			path := filepath.Join(dir, "macro.yaml")
+
+			err := Download(context.Background(), path, httpServ.URL)
+
+			if tt.expectedErr != "" {
+				assert.ErrorContains(t, err, tt.expectedErr)
+				assert.NoFileExists(t, path)
+			} else {
+				require.NoError(t, err)
+				assert.FileExists(t, path)
+			}
+
+			if tt.wantDir {
+				info, err := os.Stat(dir)
+				require.NoError(t, err)
+				assert.True(t, info.IsDir())
+				assert.Equal(t, os.FileMode(macroDirMode), info.Mode().Perm())
+			} else if !tt.blockDir {
+				assert.NoDirExists(t, dir)
 			}
 		})
 	}
