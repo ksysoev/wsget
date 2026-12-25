@@ -635,6 +635,31 @@ func TestReportRunError(t *testing.T) {
 	}
 }
 
+func TestSessionError(t *testing.T) {
+	normalClose := fmt.Errorf("websocket connection failed: %w", ws.ErrNormalClosure)
+	dropped := fmt.Errorf("websocket connection failed: %w", ws.ErrConnectionClosed)
+	cmdFailed := fmt.Errorf("CLI run failed: failed to send ping: %w", ws.ErrConnectionClosed)
+
+	tests := []struct {
+		runErr  error
+		connErr error
+		want    error
+		name    string
+	}{
+		{name: "no errors", runErr: nil, connErr: nil, want: nil},
+		{name: "normal close reported first", runErr: normalClose, connErr: normalClose, want: normalClose},
+		{name: "command fails before the normal close is reported", runErr: cmdFailed, connErr: normalClose, want: normalClose},
+		{name: "command fails on a dropped connection", runErr: cmdFailed, connErr: dropped, want: cmdFailed},
+		{name: "command fails while connected", runErr: cmdFailed, connErr: nil, want: cmdFailed},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sessionError(tt.runErr, tt.connErr))
+		})
+	}
+}
+
 func TestRunConnectCmd_ServerClosesNormally(t *testing.T) {
 	server := httptest.NewServer(createPushWSHandler("only message"))
 	defer server.Close()

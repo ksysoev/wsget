@@ -152,9 +152,14 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		})
 	}
 
+	// connErr is written by the connection goroutine and read only after eg.Wait returns.
+	var connErr error
+
 	eg.Go(func() error {
 		if err := wsConn.Connect(ctx); err != nil {
-			return fmt.Errorf("websocket connection failed: %w", err)
+			connErr = fmt.Errorf("websocket connection failed: %w", err)
+
+			return connErr
 		}
 
 		return nil
@@ -174,9 +179,22 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return nil
 	})
 
-	reportRunError(os.Stderr, eg.Wait())
+	reportRunError(os.Stderr, sessionError(eg.Wait(), connErr))
 
 	return nil
+}
+
+// sessionError picks the error that explains why a session ended.
+// It takes runErr of type error, the first error of the session's goroutines, and connErr of type error,
+// the error the connection ended with.
+// It returns connErr if the server closed the connection normally, and runErr otherwise. A command that was
+// writing when the server closed can fail first, and its error would hide the normal close behind it.
+func sessionError(runErr, connErr error) error {
+	if errors.Is(connErr, ws.ErrNormalClosure) {
+		return connErr
+	}
+
+	return runErr
 }
 
 // reportRunError reports how a session ended.
