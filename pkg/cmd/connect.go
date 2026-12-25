@@ -132,7 +132,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	inputEnabled := !args.noInput && isatty.IsTerminal(os.Stdin.Fd())
 	uiInteractive := inputEnabled && isatty.IsTerminal(os.Stdout.Fd())
 
-	opts, err := initRunOptions(args, uiInteractive)
+	opts, err := initRunOptions(args, inputEnabled, uiInteractive)
 	if err != nil {
 		return fmt.Errorf("failed to initialize run options: %w", err)
 	}
@@ -212,10 +212,12 @@ func validateArgs(wsURL string, args *flags) error {
 }
 
 // initRunOptions initializes and returns a RunOptions struct based on the provided flags.
-// It takes a single parameter args of type *flags which contains the command-line arguments.
+// It takes args of type *flags, which contains the command-line arguments, inputEnabled,
+// which tells whether keyboard input is read, and interactive, which tells whether the
+// terminal UI (cursor, welcome line) is shown.
 // It returns a pointer to cli.RunOptions and an error.
 // It returns an error if it fails to open the specified output file.
-func initRunOptions(args *flags, interactive bool) (opts *core.RunOptions, err error) {
+func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.RunOptions, err error) {
 	opts = &core.RunOptions{
 		Interactive: interactive,
 	}
@@ -226,18 +228,21 @@ func initRunOptions(args *flags, interactive bool) (opts *core.RunOptions, err e
 		}
 	}
 
-	opts.Commands = createCommands(args)
+	opts.Commands = createCommands(args, inputEnabled)
 
 	return opts, nil
 }
 
 // createCommands generates a slice of core.Executer based on the provided flags.
-// It takes a single parameter args of type *flags, which contains the command-line arguments.
+// It takes args of type *flags, which contains the command-line arguments, and inputEnabled,
+// which tells whether keyboard input is read.
 // It returns a slice of core.Executer, which represents the sequence of commands to be executed.
 // If args.request is not empty, it creates a Send command and optionally adds WaitForResp and Exit commands if args.waitResponse is non-negative.
 // If args.inputFile is not empty, it creates an InputFileCommand.
-// If neither args.request nor args.inputFile is provided, it defaults to creating an Edit command.
-func createCommands(args *flags) []core.Executer {
+// If neither args.request nor args.inputFile is provided, it defaults to creating an Edit command when
+// inputEnabled is true. With input disabled nobody could type into the editor, so it returns no
+// commands and the run loop only prints incoming messages.
+func createCommands(args *flags, inputEnabled bool) []core.Executer {
 	var executers []core.Executer
 
 	switch {
@@ -253,7 +258,7 @@ func createCommands(args *flags) []core.Executer {
 		}
 	case args.inputFile != "":
 		executers = []core.Executer{command2.NewInputFileCommand(args.inputFile)}
-	default:
+	case inputEnabled:
 		executers = []core.Executer{command2.NewEdit("")}
 	}
 

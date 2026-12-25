@@ -68,6 +68,12 @@ wsget wss://example.com -r '{"hello":"world"}' -w 5
 wsget wss://example.com -i script.yaml
 ```
 
+**Listen only** — when keyboard input is off (stdin is not a terminal, or `--no-input` is given) and neither `-r` nor `-i` is set, wsget starts no request editor: it prints every incoming message until the server closes the connection or it is interrupted:
+```
+wsget wss://example.com --no-input | tee messages.log
+```
+In CI, where stdin is not a terminal, `--no-input` can be left out. In an interactive shell it is needed: piping only stdout keeps the keyboard on, so the request editor still starts.
+
 **Force headless mode explicitly** (overrides the auto-detection):
 ```
 wsget wss://example.com --no-input -i script.yaml
