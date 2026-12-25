@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/user"
 	"path/filepath"
 
@@ -29,7 +30,8 @@ func createMacroDownloadRunner(args *flags, filename *string) func(cmd *cobra.Co
 // runMacroDownloadCommand downloads a macro configuration file from a given URL and saves it to a specified path.
 // It takes ctx of type context.Context, args of type *flags, name of type *string, and unnamedArgs of type []string.
 // Cancelling ctx stops the download; that is an interrupt and not a failure, so it returns nil.
-// It returns an error if the URL is missing, the current user cannot be retrieved, the file creation fails,
+// It creates the macro directory in the configuration directory when it is missing, as the connect command does.
+// It returns an error if the URL is missing, the current user cannot be retrieved, the macro directory or the file creation fails,
 // the download takes longer than its time limit, or the macro download encounters an issue such as invalid YAML
 // or unsupported macro version.
 func runMacroDownloadCommand(ctx context.Context, args *flags, name *string, unnamedArgs []string) error {
@@ -47,7 +49,13 @@ func runMacroDownloadCommand(ctx context.Context, args *flags, name *string, unn
 		args.configDir = filepath.Join(currentUser.HomeDir, defaultConfigDir)
 	}
 
-	path := filepath.Join(args.configDir, macroDir, *name)
+	dir := filepath.Join(args.configDir, macroDir)
+
+	if err := os.MkdirAll(dir, configDirMode); err != nil {
+		return fmt.Errorf("failed to create macro directory: %w", err)
+	}
+
+	path := filepath.Join(dir, *name)
 
 	if err := macro.Download(ctx, path, url); err != nil && !errors.Is(err, context.Canceled) {
 		return err
