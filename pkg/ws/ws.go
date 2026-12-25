@@ -89,6 +89,9 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 	}
 
 	var msgSize int64 = DefaultMaxMessageSize
+	if opts.MaxMessageSize > 0 {
+		msgSize = opts.MaxMessageSize
+	}
 
 	return &Connection{
 		url:     parsedURL,
@@ -112,7 +115,7 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // Connect establishes a WebSocket connection using the specified context.
 // It returns an error if the onMessage callback is not set, the connection attempt fails,
 // or if a connection is already established.
-// The method locks the connection during setup to ensure thread safety and sets a default read limit on the WebSocket.
+// The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
 	if c.onMessage == nil {
 		return fmt.Errorf("onMessage callback is not set")

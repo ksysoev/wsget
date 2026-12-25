@@ -853,6 +853,139 @@ func TestConnection_HandleMessage_Binary(t *testing.T) {
 	}
 }
 
+func TestConnection_Connect_MaxMessageSize(t *testing.T) {
+	tests := []struct {
+		name        string
+		maxSize     int64
+		payloadSize int
+		wantTooBig  bool
+	}{
+		{
+			name:        "raised limit delivers message above default",
+			maxSize:     2 * DefaultMaxMessageSize,
+			payloadSize: DefaultMaxMessageSize + DefaultMaxMessageSize/2,
+		},
+		{
+			name:        "raised limit rejects message above limit",
+			maxSize:     2 * DefaultMaxMessageSize,
+			payloadSize: 2*DefaultMaxMessageSize + 1,
+			wantTooBig:  true,
+		},
+		{
+			name:        "lowered limit delivers message at limit",
+			maxSize:     1024,
+			payloadSize: 1024,
+		},
+		{
+			name:        "lowered limit rejects message above limit",
+			maxSize:     1024,
+			payloadSize: 2048,
+			wantTooBig:  true,
+		},
+		{
+			name:        "zero limit delivers message at default",
+			maxSize:     0,
+			payloadSize: DefaultMaxMessageSize,
+		},
+		{
+			name:        "zero limit rejects message above default",
+			maxSize:     0,
+			payloadSize: DefaultMaxMessageSize + 1,
+			wantTooBig:  true,
+		},
+		{
+			name:        "negative limit delivers message at default",
+			maxSize:     -1,
+			payloadSize: DefaultMaxMessageSize,
+		},
+		{
+			name:        "negative limit rejects message above default",
+			maxSize:     -1,
+			payloadSize: DefaultMaxMessageSize + 1,
+			wantTooBig:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := make([]byte, tt.payloadSize)
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+
+				defer func() {
+					_ = c.Close(websocket.StatusNormalClosure, "")
+				}()
+
+				if err := c.Write(r.Context(), websocket.MessageBinary, payload); err != nil {
+					return
+				}
+
+				// Keep reading so the close handshake is processed until the client goes away.
+				for {
+					if _, _, err := c.Read(r.Context()); err != nil {
+						return
+					}
+				}
+			}))
+			defer server.Close()
+
+			conn, err := New("ws://"+server.Listener.Addr().String(), &Options{MaxMessageSize: tt.maxSize})
+			assert.NoError(t, err)
+
+			received := make(chan int, 1)
+
+			conn.SetOnMessage(func(_ context.Context, data []byte, _ bool) {
+				received <- len(data)
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			connectErr := make(chan error, 1)
+
+			go func() {
+				connectErr <- conn.Connect(ctx)
+			}()
+
+			if tt.wantTooBig {
+				select {
+				case err := <-connectErr:
+					assert.ErrorIs(t, err, websocket.ErrMessageTooBig)
+					assert.ErrorContains(t, err, "read limited at")
+				case size := <-received:
+					t.Fatalf("message of %d bytes was delivered above the limit", size)
+				case <-time.After(5 * time.Second):
+					t.Fatal("timeout waiting for read-limit error")
+				}
+
+				return
+			}
+
+			select {
+			case size := <-received:
+				assert.Equal(t, tt.payloadSize, size)
+			case err := <-connectErr:
+				t.Fatalf("connection ended before the message was delivered: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("timeout waiting for message")
+			}
+
+			assert.NoError(t, conn.Close())
+
+			select {
+			case err := <-connectErr:
+				assert.ErrorIs(t, err, ErrConnectionClosed)
+			case <-time.After(5 * time.Second):
+				t.Fatal("timeout waiting for connection to stop")
+			}
+		})
+	}
+}
+
 // outboundOp describes one of the three outbound operations of a Connection
 // together with the error texts it is expected to produce.
 type outboundOp struct {
