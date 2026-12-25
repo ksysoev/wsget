@@ -2,6 +2,7 @@ package history
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -1043,4 +1044,79 @@ func TestRestrictToOwner_ClosedFile(t *testing.T) {
 	assert.NoError(t, f.Close())
 
 	assert.ErrorIs(t, restrictToOwner(f), os.ErrClosed)
+}
+
+// unrestrictableFile is a history file that group and others can read and whose mode cannot be changed,
+// like a file that belongs to another user.
+type unrestrictableFile struct {
+	bytes.Buffer
+	mode   os.FileMode
+	closed bool
+}
+
+func (f *unrestrictableFile) Stat() (os.FileInfo, error) {
+	return fakeFileInfo{mode: f.mode}, nil
+}
+
+func (f *unrestrictableFile) Chmod(os.FileMode) error {
+	return os.ErrPermission
+}
+
+func (f *unrestrictableFile) Close() error {
+	f.closed = true
+
+	return nil
+}
+
+// fakeFileInfo is a file info that reports only a mode.
+type fakeFileInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (i fakeFileInfo) Mode() os.FileMode {
+	return i.mode
+}
+
+func TestHistory_Save_SavesWhenPermissionsCannotBeRestricted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	h := NewHistory("history")
+	h.AddRequest("request")
+
+	f := &unrestrictableFile{mode: 0o644}
+
+	err := h.save(f)
+
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.ErrorContains(t, err, `failed to restrict permissions of history file "history"`)
+	assert.Equal(t, formatHeader+"\nrequest\n", f.String())
+	assert.True(t, f.closed)
+}
+
+func TestRestrictToOwner_SkipsFilesThatAreNotRegular(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	// A history file that is a symbolic link to a device, as in `ln -s /dev/null history`.
+	f, err := os.Open(os.DevNull)
+	assert.NoError(t, err)
+
+	defer func() { _ = f.Close() }()
+
+	before, err := f.Stat()
+	assert.NoError(t, err)
+
+	assert.NoError(t, restrictToOwner(f))
+
+	after, err := f.Stat()
+	assert.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+
+	// Changing the mode is not even tried: it would fail here.
+	assert.NoError(t, restrictToOwner(&unrestrictableFile{mode: os.ModeDevice | os.ModeCharDevice | 0o666}))
+	assert.ErrorIs(t, restrictToOwner(&unrestrictableFile{mode: 0o666}), os.ErrPermission)
 }

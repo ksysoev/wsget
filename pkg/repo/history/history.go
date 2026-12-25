@@ -178,20 +178,38 @@ func (h *History) Close() error {
 		return fmt.Errorf("failed to open history file %q for writing: %w", h.fileName, err)
 	}
 
-	if err := restrictToOwner(fileHandler); err != nil {
-		err = fmt.Errorf("failed to restrict permissions of history file %q: %w", h.fileName, err)
+	return h.save(fileHandler)
+}
 
-		return errors.Join(err, h.saveRequests(fileHandler))
+// modeFile is an open file whose mode can be read and changed.
+type modeFile interface {
+	Stat() (os.FileInfo, error)
+	Chmod(mode os.FileMode) error
+}
+
+// save restricts the permissions of the open history file f to its owner, writes the recent requests to it and closes it.
+// The requests are written even when the permissions cannot be restricted.
+// It returns the restriction error and the error of saveRequests, joined when both occur.
+func (h *History) save(f interface {
+	modeFile
+	io.WriteCloser
+}) error {
+	var err error
+
+	if restrictErr := restrictToOwner(f); restrictErr != nil {
+		err = fmt.Errorf("failed to restrict permissions of history file %q: %w", h.fileName, restrictErr)
 	}
 
-	return h.saveRequests(fileHandler)
+	return errors.Join(err, h.saveRequests(f))
 }
 
 // restrictToOwner removes the permissions of the group and of other users from the open file f.
 // The owner's permissions are kept as they are, and a file that only its owner can access is not touched.
+// Only a regular file is changed: a history file can be a symbolic link to a device such as /dev/null,
+// whose mode must stay as it is. A link to a regular file is followed, so its target is restricted.
 // It does nothing on Windows, where these permission bits do not control access.
 // It returns an error if the file's mode cannot be read or changed.
-func restrictToOwner(f *os.File) error {
+func restrictToOwner(f modeFile) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -199,6 +217,10 @@ func restrictToOwner(f *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil
 	}
 
 	perm := info.Mode().Perm()
