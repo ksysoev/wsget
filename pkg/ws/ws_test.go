@@ -418,6 +418,43 @@ func TestConnection_Hostname(t *testing.T) {
 	}
 }
 
+func TestHandleError_Closure(t *testing.T) {
+	tests := []struct {
+		err        error
+		name       string
+		wantClosed bool
+		wantNormal bool
+	}{
+		{
+			name:       "normal closure",
+			err:        websocket.CloseError{Code: websocket.StatusNormalClosure},
+			wantClosed: true,
+			wantNormal: true,
+		},
+		{
+			name:       "wrapped normal closure",
+			err:        fmt.Errorf("failed to get reader: %w", websocket.CloseError{Code: websocket.StatusNormalClosure}),
+			wantClosed: true,
+			wantNormal: true,
+		},
+		{name: "abnormal closure", err: websocket.CloseError{Code: websocket.StatusInternalError}},
+		{name: "EOF", err: io.EOF, wantClosed: true},
+		{name: "closed network connection", err: net.ErrClosed, wantClosed: true},
+		{name: "broken pipe", err: syscall.EPIPE, wantClosed: true},
+		{name: "unexpected error", err: errors.New("unexpected error")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := handleError(tt.err)
+
+			assert.Error(t, err)
+			assert.Equal(t, tt.wantClosed, errors.Is(err, ErrConnectionClosed))
+			assert.Equal(t, tt.wantNormal, errors.Is(err, ErrNormalClosure))
+		})
+	}
+}
+
 func TestConnection_HandleError(t *testing.T) {
 	tests := []struct {
 		err   error

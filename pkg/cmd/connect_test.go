@@ -19,6 +19,7 @@ import (
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/ksysoev/wsget/pkg/core/command"
 	"github.com/ksysoev/wsget/pkg/repo/history"
+	"github.com/ksysoev/wsget/pkg/ws"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -611,17 +612,86 @@ func TestReportRunError(t *testing.T) {
 		{name: "wrapped cancelled", err: fmt.Errorf("CLI run failed: %w", context.Canceled), want: ""},
 		{name: "interrupted", err: fmt.Errorf("CLI run failed: %w", core.ErrInterrupted), want: ""},
 		{name: "failure", err: errors.New("websocket connection failed"), want: "Error: websocket connection failed\n"},
+		{
+			name: "normal close by the server",
+			err:  fmt.Errorf("websocket connection failed: %w", ws.ErrNormalClosure),
+			want: "Connection closed by the server\n",
+		},
+		{
+			name: "dropped connection",
+			err:  fmt.Errorf("websocket connection failed: %w", ws.ErrConnectionClosed),
+			want: "Error: websocket connection failed: connection closed\n",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout bytes.Buffer
+			var stderr bytes.Buffer
 
-			reportRunError(&stdout, tt.err)
+			reportRunError(&stderr, tt.err)
 
-			assert.Equal(t, tt.want, stdout.String())
+			assert.Equal(t, tt.want, stderr.String())
 		})
 	}
+}
+
+func TestRunConnectCmd_ServerClosesNormally(t *testing.T) {
+	server := httptest.NewServer(createPushWSHandler("only message"))
+	defer server.Close()
+
+	args := &flags{
+		waitResponse: -1,
+		noInput:      true,
+		configDir:    t.TempDir(),
+	}
+
+	var err error
+
+	stdout, stderr := captureOutput(t, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err = runConnectCmd(ctx, args, []string{"ws://" + server.Listener.Addr().String()})
+	})
+
+	assert.NoError(t, err)
+	assert.Contains(t, stdout, "only message")
+	assert.NotContains(t, stdout, "Error:", "a normal close must not be reported as an error")
+	assert.NotContains(t, stdout, "closed", "the close notice must not be written to stdout")
+	assert.Equal(t, "Connection closed by the server\n", stderr)
+}
+
+func TestRunConnectCmd_ServerClosesAbnormally(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		_ = c.Close(websocket.StatusInternalError, "boom")
+	}))
+	defer server.Close()
+
+	args := &flags{
+		waitResponse: -1,
+		noInput:      true,
+		configDir:    t.TempDir(),
+	}
+
+	var err error
+
+	stdout, stderr := captureOutput(t, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err = runConnectCmd(ctx, args, []string{"ws://" + server.Listener.Addr().String()})
+	})
+
+	assert.NoError(t, err)
+	assert.NotContains(t, stdout, "Error:", "errors must not be written to stdout")
+	assert.True(t, strings.HasPrefix(stderr, "Error: websocket connection failed:"), "stderr: %q", stderr)
+	assert.Contains(t, stderr, "boom")
+	assert.NotContains(t, stderr, "Connection closed by the server")
 }
 
 func TestRunConnectCmd_SuccessConnect(t *testing.T) {
