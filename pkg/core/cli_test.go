@@ -392,15 +392,10 @@ func TestCLI_ChannelsClosedAfterRun(t *testing.T) {
 		t.Fatal("Run did not exit after context cancellation")
 	}
 
-	// done and commands channels should be closed after Run exits.
+	// done channel should be closed after Run exits.
 	_, ok := <-cli.done
 	if ok {
 		t.Error("done should be closed after Run exits")
-	}
-
-	_, ok = <-cli.commands
-	if ok {
-		t.Error("commands should be closed after Run exits")
 	}
 
 	select {
@@ -613,4 +608,177 @@ func TestCLI_Run_InteractiveOutputDisabled(t *testing.T) {
 	assert.NotContains(t, printed, HideCursor)
 	assert.NotContains(t, printed, ShowCursor)
 	assert.NotContains(t, printed, WelcomMessage)
+}
+
+// executerFunc adapts a function to the Executer interface.
+type executerFunc func(ExecutionContext) (Executer, error)
+
+func (f executerFunc) Execute(exCtx ExecutionContext) (Executer, error) {
+	return f(exCtx)
+}
+
+func TestCLI_Run_PendingCommandsConsumeMessageBeforeLoop(t *testing.T) {
+	wsConn := NewMockConnectionHandler(t)
+
+	var onMessageFunc func(context.Context, []byte, bool)
+
+	wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+		onMessageFunc = f
+	})
+
+	// No expectations: the run loop must not turn the message into a print command
+	// while commands are still pending.
+	factory := NewMockCommandFactory(t)
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The reply is already on its way before any pending command has run.
+	go onMessageFunc(ctx, []byte("reply"), false)
+
+	const noops = 20
+
+	executed := 0
+	cmds := make([]Executer, 0, noops+1)
+
+	for range noops {
+		cmds = append(cmds, executerFunc(func(ExecutionContext) (Executer, error) {
+			executed++
+
+			// Give the message sender time to block on the messages channel, so the
+			// reply is deliverable while commands are still pending.
+			time.Sleep(time.Millisecond)
+
+			return nil, nil
+		}))
+	}
+
+	var received Message
+
+	cmds = append(cmds, executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+		msg, err := exCtx.WaitForResponse(time.Second)
+		if err != nil {
+			return nil, err
+		}
+
+		received = msg
+
+		return nil, ErrInterrupted
+	}))
+
+	err := cli.Run(ctx, RunOptions{Commands: cmds})
+
+	assert.ErrorIs(t, err, ErrInterrupted)
+	assert.Equal(t, noops, executed)
+	assert.Equal(t, Message{Type: Response, Data: "reply"}, received)
+}
+
+func TestCLI_Run_ExecutesFollowUpCommands(t *testing.T) {
+	cli, _ := newCLIWithBufferOutput(t)
+
+	var order []string
+
+	last := executerFunc(func(ExecutionContext) (Executer, error) {
+		order = append(order, "follow-up")
+
+		return nil, ErrInterrupted
+	})
+
+	first := executerFunc(func(ExecutionContext) (Executer, error) {
+		order = append(order, "first")
+
+		return last, nil
+	})
+
+	err := cli.Run(context.Background(), RunOptions{Commands: []Executer{first}})
+
+	assert.ErrorIs(t, err, ErrInterrupted)
+	assert.Equal(t, []string{"first", "follow-up"}, order)
+}
+
+func TestCLI_Run_CancelledContextSkipsPendingCommands(t *testing.T) {
+	cli, _ := newCLIWithBufferOutput(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// No expectations: the command must not be executed.
+	cmd := NewMockExecuter(t)
+
+	err := cli.Run(ctx, RunOptions{Commands: []Executer{cmd}})
+
+	assert.NoError(t, err)
+}
+
+func TestCLI_Run_CommandErrorWrap(t *testing.T) {
+	errBoom := errors.New("boom")
+
+	failing := executerFunc(func(ExecutionContext) (Executer, error) {
+		return nil, errBoom
+	})
+
+	tests := []struct {
+		trigger func(cli *CLI, onMessage func(context.Context, []byte, bool))
+		name    string
+		raw     string
+		pending []Executer
+	}{
+		{
+			name:    "pending command",
+			pending: []Executer{failing},
+		},
+		{
+			name: "command from key event",
+			raw:  "exit",
+			trigger: func(cli *CLI, _ func(context.Context, []byte, bool)) {
+				cli.OnKeyEvent(KeyEvent{Key: KeyCtrlC})
+			},
+		},
+		{
+			name: "command from message",
+			raw:  "print Response hello",
+			trigger: func(_ *CLI, onMessage func(context.Context, []byte, bool)) {
+				onMessage(context.Background(), []byte("hello"), false)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wsConn := NewMockConnectionHandler(t)
+
+			var onMessageFunc func(context.Context, []byte, bool)
+
+			wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+				onMessageFunc = f
+			})
+
+			factory := NewMockCommandFactory(t)
+			if tt.raw != "" {
+				factory.EXPECT().Create(tt.raw).Return(failing, nil)
+			}
+
+			editor := NewMockEditor(t)
+			editor.EXPECT().SetInput(mock.Anything)
+
+			cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+
+			if tt.trigger != nil {
+				go tt.trigger(cli, onMessageFunc)
+			}
+
+			err := cli.Run(ctx, RunOptions{Commands: tt.pending})
+
+			assert.ErrorIs(t, err, errBoom)
+			assert.EqualError(t, err, "failed to execute command: boom")
+		})
+	}
 }

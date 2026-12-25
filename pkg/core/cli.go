@@ -11,8 +11,6 @@ import (
 )
 
 const (
-	CommandsLimit = 100
-
 	HideCursor = "\x1b[?25l"
 	ShowCursor = "\x1b[?25h"
 
@@ -30,7 +28,6 @@ type CLI struct {
 	messages    chan Message
 	done        chan struct{}
 	output      io.Writer
-	commands    chan Executer
 	cmdFactory  CommandFactory
 }
 
@@ -93,7 +90,6 @@ func NewCLI(cmdFactory CommandFactory, wsConn ConnectionHandler, output io.Write
 		messages:    make(chan Message),
 		done:        make(chan struct{}),
 		output:      output,
-		commands:    make(chan Executer, CommandsLimit),
 		cmdFactory:  cmdFactory,
 	}
 
@@ -135,7 +131,10 @@ func (c *CLI) onMessage(ctx context.Context, msg Message) {
 }
 
 // Run runs the CLI with the provided options.
-// It listens for user input and executes commands accordingly.
+// It first executes opts.Commands in order, then listens for key events and incoming
+// messages and executes the command each of them maps to, until ctx is cancelled.
+// It returns nil when ctx is cancelled, and an error if a command fails to be
+// created or executed.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	defer func() {
 		close(c.done)
@@ -143,8 +142,6 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 		if opts.Interactive {
 			c.showCursor()
 		}
-
-		close(c.commands)
 	}()
 
 	if opts.Interactive {
@@ -152,81 +149,87 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 		_, _ = fmt.Fprintln(c.output, WelcomMessage)
 	}
 
-	for _, cmd := range opts.Commands {
-		c.commands <- cmd
-	}
-
 	exCtx := newExecutionContext(ctx, c, opts.OutputFile)
+
+	// Pending commands are drained before any key event or message is taken, so a
+	// command that waits for a response receives it instead of the loop.
+	for _, cmd := range opts.Commands {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		if err := execute(exCtx, cmd); err != nil {
+			return err
+		}
+	}
 
 	for {
 		select {
-		case cmd := <-c.commands:
-			var err error
-			for cmd != nil {
-				cmd, err = cmd.Execute(exCtx)
-				if err != nil {
-					return fmt.Errorf("failed to execute command: %w", err)
-				}
-			}
 		case event := <-c.inputStream:
-			switch event.Key {
-			case KeyEsc, KeyCtrlC, KeyCtrlD:
-				cmd, err := c.cmdFactory.Create("exit")
-				if err != nil {
-					return fmt.Errorf("fail to create exit command: %w", err)
-				}
-
-				c.commands <- cmd
-			case KeyCtrlL:
-				_, _ = fmt.Fprintln(c.output, ClearTerminal+WelcomMessage)
-			case KeyEnter:
-				cmd, err := c.cmdFactory.Create("edit")
-				if err != nil {
-					return fmt.Errorf("fail to create edit command: %w", err)
-				}
-
-				c.commands <- cmd
-			case KeyCtrlB:
-				cmd, err := c.cmdFactory.Create("editbin")
-				if err != nil {
-					return fmt.Errorf("fail to create editbin command: %w", err)
-				}
-
-				c.commands <- cmd
-			default:
-				if event.Key > 0 {
-					continue
-				}
-
-				switch event.Rune {
-				case ':':
-					cmd, err := c.cmdFactory.Create("editcmd")
-					if err != nil {
-						return fmt.Errorf("fail to create edit command: %w", err)
-					}
-
-					c.commands <- cmd
-				default:
-					continue
-				}
+			if err := c.handleKeyEvent(exCtx, event); err != nil {
+				return err
 			}
-
-		case msg, ok := <-c.messages:
-			if !ok {
-				return nil
+		case msg := <-c.messages:
+			raw := fmt.Sprintf("print %s %s", msg.Type.String(), msg.Data)
+			if err := c.createAndExecute(exCtx, raw, "print"); err != nil {
+				return err
 			}
-
-			cmd, err := c.cmdFactory.Create(fmt.Sprintf("print %s %s", msg.Type.String(), msg.Data))
-			if err != nil {
-				return fmt.Errorf("fail to create print command: %w", err)
-			}
-
-			c.commands <- cmd
-
 		case <-ctx.Done():
 			return nil
 		}
 	}
+}
+
+// handleKeyEvent executes the command bound to the given key event in connection mode.
+// Key events without a binding are ignored.
+// It returns an error if the bound command fails to be created or executed.
+func (c *CLI) handleKeyEvent(exCtx ExecutionContext, event KeyEvent) error {
+	switch event.Key {
+	case KeyEsc, KeyCtrlC, KeyCtrlD:
+		return c.createAndExecute(exCtx, "exit", "exit")
+	case KeyCtrlL:
+		_, _ = fmt.Fprintln(c.output, ClearTerminal+WelcomMessage)
+
+		return nil
+	case KeyEnter:
+		return c.createAndExecute(exCtx, "edit", "edit")
+	case KeyCtrlB:
+		return c.createAndExecute(exCtx, "editbin", "editbin")
+	default:
+		if event.Key > 0 || event.Rune != ':' {
+			return nil
+		}
+
+		return c.createAndExecute(exCtx, "editcmd", "edit")
+	}
+}
+
+// createAndExecute creates a command from its raw text and executes it.
+// It takes raw, the command text passed to the factory, and name, which labels the
+// command in the error returned when the factory fails.
+// It returns an error if the command fails to be created or executed.
+func (c *CLI) createAndExecute(exCtx ExecutionContext, raw, name string) error {
+	cmd, err := c.cmdFactory.Create(raw)
+	if err != nil {
+		return fmt.Errorf("fail to create %s command: %w", name, err)
+	}
+
+	return execute(exCtx, cmd)
+}
+
+// execute runs cmd and every follow-up command it returns, until none is left.
+// It returns an error if any of them fails.
+func execute(exCtx ExecutionContext, cmd Executer) error {
+	var err error
+
+	for cmd != nil {
+		cmd, err = cmd.Execute(exCtx)
+		if err != nil {
+			return fmt.Errorf("failed to execute command: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // hideCursor hides the cursor in the terminal output.
