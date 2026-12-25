@@ -68,6 +68,11 @@ wsget wss://example.com -r '{"hello":"world"}' -w 5
 wsget wss://example.com -i script.yaml
 ```
 
+**Listen only** — with no `-r` and no `-i`, wsget starts no request editor: it prints every incoming message until the server closes the connection or it is interrupted:
+```
+wsget wss://example.com | tee messages.log
+```
+
 **Force headless mode explicitly** (overrides the auto-detection):
 ```
 wsget wss://example.com --no-input -i script.yaml

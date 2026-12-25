@@ -60,9 +60,10 @@ func TestCreateCommands(t *testing.T) {
 	tmpDir := os.TempDir()
 
 	tests := []struct {
-		name     string
-		args     *flags
-		expected []core.Executer
+		name         string
+		args         *flags
+		expected     []core.Executer
+		inputEnabled bool
 	}{
 		{
 			name: "Request with waitResponse",
@@ -96,17 +97,57 @@ func TestCreateCommands(t *testing.T) {
 			},
 		},
 		{
-			name: "Default Edit",
-			args: &flags{},
+			name:         "Default Edit",
+			args:         &flags{},
+			inputEnabled: true,
 			expected: []core.Executer{
 				command.NewEdit(""),
+			},
+		},
+		{
+			name:     "Default with input disabled",
+			args:     &flags{},
+			expected: nil,
+		},
+		{
+			name: "Request with waitResponse and input enabled",
+			args: &flags{
+				request:      "test request",
+				waitResponse: 5,
+			},
+			inputEnabled: true,
+			expected: []core.Executer{
+				command.NewSend("test request"),
+				command.NewWaitForResp(5 * time.Second),
+				command.NewExit(),
+			},
+		},
+		{
+			name: "Request without waitResponse and input enabled",
+			args: &flags{
+				request:      "test request",
+				waitResponse: -1,
+			},
+			inputEnabled: true,
+			expected: []core.Executer{
+				command.NewSend("test request"),
+			},
+		},
+		{
+			name: "InputFile with input enabled",
+			args: &flags{
+				inputFile: tmpDir + "/testfile.txt",
+			},
+			inputEnabled: true,
+			expected: []core.Executer{
+				command.NewInputFileCommand(tmpDir + "/testfile.txt"),
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := createCommands(tt.args)
+			result := createCommands(tt.args, tt.inputEnabled)
 			assert.Equal(t, tt.expected, result)
 		})
 	}
@@ -116,10 +157,11 @@ func TestInitRunOptions(t *testing.T) {
 	tmpDir := os.TempDir()
 
 	tests := []struct {
-		args        *flags
-		expected    *core.RunOptions
-		name        string
-		expectError bool
+		args         *flags
+		expected     *core.RunOptions
+		name         string
+		expectError  bool
+		inputEnabled bool
 	}{
 		{
 			name: "OutputFile and Request",
@@ -175,8 +217,9 @@ func TestInitRunOptions(t *testing.T) {
 			expectError: false,
 		},
 		{
-			name: "Default Edit",
-			args: &flags{},
+			name:         "Default Edit",
+			args:         &flags{},
+			inputEnabled: true,
 			expected: &core.RunOptions{
 				Commands: []core.Executer{
 					command.NewEdit(""),
@@ -184,11 +227,17 @@ func TestInitRunOptions(t *testing.T) {
 			},
 			expectError: false,
 		},
+		{
+			name:        "Default with input disabled",
+			args:        &flags{},
+			expected:    &core.RunOptions{},
+			expectError: false,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			opts, err := initRunOptions(tt.args, false)
+			opts, err := initRunOptions(tt.args, tt.inputEnabled, false)
 			if tt.expectError {
 				assert.Error(t, err)
 			} else {
@@ -293,11 +342,11 @@ func TestRunConnectCmd_NoURL(t *testing.T) {
 }
 
 func TestInitRunOptions_Interactive(t *testing.T) {
-	opts, err := initRunOptions(&flags{}, true)
+	opts, err := initRunOptions(&flags{}, true, true)
 	assert.NoError(t, err)
 	assert.True(t, opts.Interactive)
 
-	opts, err = initRunOptions(&flags{}, false)
+	opts, err = initRunOptions(&flags{}, false, false)
 	assert.NoError(t, err)
 	assert.False(t, opts.Interactive)
 }
@@ -320,6 +369,68 @@ func TestRunConnectCmd_NoInputFlag(t *testing.T) {
 
 	err := runConnectCmd(ctx, args, []string{url})
 	assert.NoError(t, err)
+}
+
+// createPushWSHandler returns a handler that sends the given messages to the client
+// and then closes the connection.
+func createPushWSHandler(messages ...string) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		for _, msg := range messages {
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(msg)); err != nil {
+				return
+			}
+		}
+
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	})
+}
+
+func TestRunConnectCmd_ListenOnlyWhenInputDisabled(t *testing.T) {
+	tests := []struct {
+		name    string
+		noInput bool
+	}{
+		{name: "no-input flag", noInput: true},
+		// Under go test stdin is not a terminal, so input is off without the flag too.
+		{name: "stdin is not a terminal", noInput: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(createPushWSHandler("first message", "second message"))
+			defer server.Close()
+
+			args := &flags{
+				waitResponse: -1,
+				noInput:      tt.noInput,
+				configDir:    t.TempDir(),
+			}
+
+			var err error
+
+			stdout, _ := captureOutput(t, func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+
+				err = runConnectCmd(ctx, args, []string{"ws://" + server.Listener.Addr().String()})
+			})
+
+			assert.NoError(t, err)
+
+			first := strings.Index(stdout, "first message")
+			second := strings.Index(stdout, "second message")
+
+			assert.GreaterOrEqual(t, first, 0, "first message is not printed: %q", stdout)
+			assert.Greater(t, second, first, "second message is not printed after the first: %q", stdout)
+			assert.NotContains(t, stdout, "->", "request prompt must not be written")
+			assert.NotContains(t, stdout, "\x1b[", "no escape sequence must be written")
+		})
+	}
 }
 
 func TestRunConnectCmd_SuccessConnect(t *testing.T) {
