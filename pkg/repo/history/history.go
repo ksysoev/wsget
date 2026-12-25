@@ -13,9 +13,16 @@ import (
 const (
 	HistoryFileRigths = 0o644
 	DefaultLimit      = 100
+
+	// formatHeader is the first line of a history file whose requests are saved with backslashes escaped.
+	// A file without it was saved by an older version, which escaped only newlines.
+	formatHeader = "#wsget-history:v2"
 )
 
 var wordMatcher = regexp.MustCompile(`\b[\w-]{3,}\b`) // Match words with at least 3 characters
+
+// requestEscaper encodes a request as one line: a backslash becomes `\\` and a newline becomes `\n`.
+var requestEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
 
 // History maintains a record of command requests, enabling storage, retrieval, and navigation through past requests.
 type History struct {
@@ -40,7 +47,8 @@ func NewHistory(fileName string) *History {
 // LoadFromFile loads the command history from the specified file.
 // It opens the file with the given filename and reads its contents.
 // Each line in the file represents a request and is added to a History instance.
-// Newlines represented by "\n" within a request are preserved.
+// A newline within a request is stored as "\n" and a backslash as "\\"; both are restored on load.
+// A file saved by an older version, which did not escape backslashes, is read the way that version read it.
 // A last line without a trailing newline is loaded like any other line.
 // Returns a pointer to a History instance or an error if the file cannot be opened, read or closed.
 func LoadFromFile(fileName string) (*History, error) {
@@ -65,13 +73,17 @@ func LoadFromFile(fileName string) (*History, error) {
 }
 
 // readRequests reads requests from r, one per line, and adds them to the history.
+// When the first line is the format header, the lines after it are decoded with unescapeRequest.
+// Without the header the input is in the older format, where only newlines were escaped:
+// every "\n" in a line is read as a newline and other backslashes are kept.
 // The last line is added even when it has no trailing newline.
 // It returns an error if reading fails before the end of the input is reached;
 // the text read together with that error is not added, as it may be incomplete.
 func (h *History) readRequests(r io.Reader) error {
 	reader := bufio.NewReader(r)
+	decode := unescapeLegacyRequest
 
-	for {
+	for first := true; ; first = false {
 		line, err := reader.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
@@ -79,14 +91,60 @@ func (h *History) readRequests(r io.Reader) error {
 
 		line = strings.TrimSpace(line)
 
-		if line != "" {
-			h.AddRequest(strings.ReplaceAll(line, "\\n", "\n"))
+		switch {
+		case first && line == formatHeader:
+			decode = unescapeRequest
+		case line != "":
+			h.AddRequest(decode(line))
 		}
 
 		if err != nil {
 			return nil
 		}
 	}
+}
+
+// unescapeLegacyRequest decodes a line saved by a version that escaped only newlines.
+// A backslash that was part of the request cannot be told from an escaped newline there,
+// so every "\n" becomes a newline.
+func unescapeLegacyRequest(line string) string {
+	return strings.ReplaceAll(line, `\n`, "\n")
+}
+
+// unescapeRequest decodes a line written with requestEscaper: `\\` becomes a backslash and `\n` a newline.
+// A backslash followed by any other character, or at the end of the line, is kept as it is,
+// so a line edited by hand loses no text.
+func unescapeRequest(line string) string {
+	if !strings.Contains(line, `\`) {
+		return line
+	}
+
+	var b strings.Builder
+
+	b.Grow(len(line))
+
+	for i := 0; i < len(line); i++ {
+		if line[i] != '\\' || i+1 == len(line) {
+			b.WriteByte(line[i])
+			continue
+		}
+
+		switch line[i+1] {
+		case '\\':
+			b.WriteByte('\\')
+		case 'n':
+			b.WriteByte('\n')
+		default:
+			// Not an escape: keep the backslash and read the next character on its own.
+			b.WriteByte('\\')
+
+			continue
+		}
+
+		i++ // the escaped character is consumed together with its backslash
+	}
+
+	return b.String()
 }
 
 // Close writes the recent requests to the file and closes the file.
@@ -115,10 +173,15 @@ func (h *History) saveRequests(f io.WriteCloser) error {
 	return err
 }
 
-// writeRequests writes the recent requests to w, one per line, with newlines inside a request escaped as "\n".
+// writeRequests writes the format header and then the recent requests to w, one per line.
+// Inside a request a backslash is escaped as "\\" and a newline as "\n", so the request is read back unchanged.
 // It returns an error if writing or flushing fails.
 func (h *History) writeRequests(w io.Writer) error {
 	writer := bufio.NewWriter(w)
+
+	if _, err := writer.WriteString(formatHeader + "\n"); err != nil {
+		return fmt.Errorf("failed to write to history file %q: %w", h.fileName, err)
+	}
 
 	var pos int
 	if len(h.requests) < h.limit {
@@ -133,9 +196,7 @@ func (h *History) writeRequests(w io.Writer) error {
 			continue
 		}
 
-		request = strings.ReplaceAll(request, "\n", "\\n")
-
-		_, err := writer.WriteString(request + "\n")
+		_, err := writer.WriteString(requestEscaper.Replace(request) + "\n")
 		if err != nil {
 			return fmt.Errorf("failed to write to history file %q: %w", h.fileName, err)
 		}

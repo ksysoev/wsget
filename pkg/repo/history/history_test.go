@@ -161,7 +161,7 @@ func TestHistory_Close(t *testing.T) {
 				lines = append(lines, scanner.Text())
 			}
 
-			assert.Equal(t, tt.expectedLines, lines)
+			assert.Equal(t, append([]string{formatHeader}, tt.expectedLines...), lines)
 		})
 	}
 }
@@ -180,7 +180,7 @@ func TestHistory_Close_ShorterOverLonger(t *testing.T) {
 
 	content, err := os.ReadFile(fileName)
 	assert.NoError(t, err)
-	assert.Equal(t, "new1\nmulti\\nline\n", string(content))
+	assert.Equal(t, formatHeader+"\nnew1\nmulti\\nline\n", string(content))
 
 	loaded, err := LoadFromFile(fileName)
 	assert.NoError(t, err)
@@ -392,7 +392,103 @@ func TestHistory_LoadHistory_LastLineWithoutNewlineSurvivesSave(t *testing.T) {
 
 	content, err := os.ReadFile(fileName)
 	assert.NoError(t, err)
-	assert.Equal(t, "first\nsecond\\nline\nlast\n", string(content))
+	assert.Equal(t, formatHeader+"\nfirst\nsecond\\nline\nlast\n", string(content))
+}
+
+func TestHistory_RoundTrip(t *testing.T) {
+	tests := []struct {
+		name    string
+		request string
+	}{
+		{name: "Plain", request: `{"msg":"hello"}`},
+		{name: "RealNewline", request: "{\n  \"msg\": \"hello\"\n}"},
+		{name: "LiteralBackslashN", request: `{"msg":"line1\nline2"}`},
+		{name: "EscapedBackslash", request: `{"path":"C:\\dir"}`},
+		{name: "EscapedBackslashBeforeN", request: `{"path":"C:\\new"}`},
+		{name: "EscapedQuote", request: `{"msg":"say \"hi\""}`},
+		{name: "TrailingBackslash", request: `tail\`},
+		{name: "OnlyBackslashes", request: `\\\`},
+		{name: "BackslashBeforeRealNewline", request: "one\\\ntwo"},
+		{name: "LiteralBackslashNAndRealNewline", request: "{\n  \"msg\": \"line1\\nline2\"\n}"},
+		{name: "SameAsHeader", request: formatHeader},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fileName := filepath.Join(t.TempDir(), "history")
+
+			h := NewHistory(fileName)
+			h.AddRequest("before")
+			h.AddRequest(tt.request)
+			h.AddRequest("after")
+
+			assert.NoError(t, h.Close())
+
+			loaded, err := LoadFromFile(fileName)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{"before", tt.request, "after"}, loaded.requests)
+
+			// A second save and load must not change the requests either.
+			assert.NoError(t, loaded.Close())
+
+			reloaded, err := LoadFromFile(fileName)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{"before", tt.request, "after"}, reloaded.requests)
+		})
+	}
+}
+
+func TestHistory_LoadHistory_LegacyFileIsUpgradedOnSave(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	// A file saved by a version that escaped only newlines: no header, backslashes as they were typed.
+	legacy := "{\"path\":\"C:\\\\dir\"}\n{\"msg\":\"say \\\"hi\\\"\"}\nmulti\\nline\n"
+	assert.NoError(t, os.WriteFile(fileName, []byte(legacy), 0o600))
+
+	want := []string{`{"path":"C:\\dir"}`, `{"msg":"say \"hi\""}`, "multi\nline"}
+
+	loaded, err := LoadFromFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, want, loaded.requests)
+
+	assert.NoError(t, loaded.Close())
+
+	content, err := os.ReadFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(
+		t,
+		formatHeader+"\n"+`{"path":"C:\\\\dir"}`+"\n"+`{"msg":"say \\"hi\\""}`+"\n"+`multi\nline`+"\n",
+		string(content),
+	)
+
+	reloaded, err := LoadFromFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, want, reloaded.requests)
+}
+
+func TestUnescapeRequest(t *testing.T) {
+	tests := []struct {
+		name     string
+		line     string
+		expected string
+	}{
+		{name: "Empty", line: "", expected: ""},
+		{name: "NoBackslash", line: "plain", expected: "plain"},
+		{name: "Newline", line: `one\ntwo`, expected: "one\ntwo"},
+		{name: "Backslash", line: `one\\two`, expected: `one\two`},
+		{name: "BackslashThenN", line: `one\\ntwo`, expected: `one\ntwo`},
+		{name: "BackslashThenNewline", line: `one\\\ntwo`, expected: "one\\\ntwo"},
+		{name: "UnknownEscapeKept", line: `say \"hi\" \t`, expected: `say \"hi\" \t`},
+		{name: "TrailingBackslashKept", line: `tail\`, expected: `tail\`},
+		{name: "TrailingEscapedBackslash", line: `tail\\`, expected: `tail\`},
+		{name: "MultiByte", line: `héllo\nwörld\\`, expected: "héllo\nwörld\\"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, unescapeRequest(tt.line))
+		})
+	}
 }
 
 func TestHistory_readRequests(t *testing.T) {
@@ -428,6 +524,36 @@ func TestHistory_readRequests(t *testing.T) {
 			name:     "EscapedNewlineInLastLine",
 			reader:   strings.NewReader("one\ntwo\\nthree"),
 			expected: []string{"one", "two\nthree"},
+		},
+		{
+			name:     "LegacyKeepsOtherBackslashes",
+			reader:   strings.NewReader("a\\\\b\\\"c\\\\nd\n"),
+			expected: []string{"a\\\\b\\\"c\\\nd"},
+		},
+		{
+			name:     "HeaderOnly",
+			reader:   strings.NewReader(formatHeader + "\n"),
+			expected: []string{},
+		},
+		{
+			name:     "HeaderWithoutTrailingNewline",
+			reader:   strings.NewReader(formatHeader),
+			expected: []string{},
+		},
+		{
+			name:     "HeaderThenEscapedRequests",
+			reader:   strings.NewReader(formatHeader + "\n" + `one\\ntwo` + "\n" + `three\nfour`),
+			expected: []string{`one\ntwo`, "three\nfour"},
+		},
+		{
+			name:     "HeaderNotOnFirstLineIsARequest",
+			reader:   strings.NewReader("one\n" + formatHeader + "\n" + `a\\b`),
+			expected: []string{"one", formatHeader, `a\\b`},
+		},
+		{
+			name:     "HeaderAfterBlankLineIsARequest",
+			reader:   strings.NewReader("\n" + formatHeader + "\n"),
+			expected: []string{formatHeader},
 		},
 		{
 			name:     "ReadErrorAfterData",
@@ -495,7 +621,7 @@ func TestHistory_saveRequests(t *testing.T) {
 		{
 			name:     "Success",
 			requests: []string{"one", "two\nthree"},
-			expected: "one\ntwo\\nthree\n",
+			expected: formatHeader + "\none\ntwo\\nthree\n",
 		},
 		{
 			name:        "WriteFails",
@@ -514,7 +640,7 @@ func TestHistory_saveRequests(t *testing.T) {
 			requests:    []string{"one"},
 			closeErr:    errClose,
 			wantMessage: "failed to close history file",
-			expected:    "one\n",
+			expected:    formatHeader + "\none\n",
 		},
 		{
 			name:        "WriteAndCloseFail",
