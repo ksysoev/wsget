@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -72,16 +73,58 @@ func (c *executionContext) SendBinaryRequest(data []byte) error {
 	return c.cli.wsConn.SendBinary(c.ctx, data)
 }
 
-// Ping sends a ping message through the execution context's WebSocket connection.
-// It returns an error if the WebSocket connection fails to send the ping.
+// Ping sends a ping through the execution context's WebSocket connection and waits for the pong.
+// The pong is only seen while the connection keeps reading, so messages that arrive
+// during the wait are received and held; WaitForResponse and the run loop consume
+// them, oldest first, before waiting for new ones.
+// It returns an error if the ping fails, if the context is cancelled, or if no pong
+// arrives within the ping time limit; the latter wraps context.DeadlineExceeded.
 func (c *executionContext) Ping() error {
-	return c.cli.wsConn.Ping(c.ctx)
+	limit := c.cli.pingTimeout
+	if limit <= 0 {
+		limit = DefaultPingTimeout
+	}
+
+	ctx, cancel := context.WithTimeout(c.ctx, limit)
+	defer cancel()
+
+	// Buffered, so the goroutine never outlives the ping: wsConn.Ping returns once
+	// the pong arrives, the connection fails or ctx is done.
+	done := make(chan error, 1)
+
+	go func() {
+		done <- c.cli.wsConn.Ping(ctx)
+	}()
+
+	for {
+		select {
+		case err := <-done:
+			if ctxErr := c.ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("ping interrupted: %w", ctxErr)
+			}
+
+			// Only the ping's own limit is reported as a missing pong; a failure that
+			// ends the ping sooner is reported as it is.
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("no pong received within %v: %w", limit, context.DeadlineExceeded)
+			}
+
+			return err
+		case msg := <-c.cli.messages:
+			c.cli.held = append(c.cli.held, msg)
+		}
+	}
 }
 
 // WaitForResponse waits for a response message from the CLI within a specified timeout period.
 // It takes timeout of type time.Duration to define the maximum wait time. If timeout is 0, it waits indefinitely.
+// A message held while a ping was waiting is returned first, without waiting.
 // It returns a Message containing the received data and an error if the context deadline exceeds or other issues occur.
 func (c *executionContext) WaitForResponse(timeout time.Duration) (Message, error) {
+	if msg, ok := c.cli.takeHeld(); ok {
+		return msg, nil
+	}
+
 	ctx := c.ctx
 
 	if timeout > 0 {
