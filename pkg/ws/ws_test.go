@@ -852,3 +852,142 @@ func TestConnection_HandleMessage_Binary(t *testing.T) {
 		t.Fatal("timeout waiting for isBinary flag")
 	}
 }
+
+// outboundOp describes one of the three outbound operations of a Connection
+// together with the error texts it is expected to produce.
+type outboundOp struct {
+	run           func(ctx context.Context, conn *Connection) error
+	name          string
+	waitErrPrefix string
+	failErrPrefix string
+}
+
+// outboundOps lists Send, SendBinary and Ping with their user-visible error texts.
+func outboundOps() []outboundOp {
+	return []outboundOp{
+		{
+			name: "Send",
+			run: func(ctx context.Context, conn *Connection) error {
+				return conn.Send(ctx, "test data")
+			},
+			waitErrPrefix: "context canceled while waiting to send: ",
+			failErrPrefix: "failed to write to WebSocket: ",
+		},
+		{
+			name: "SendBinary",
+			run: func(ctx context.Context, conn *Connection) error {
+				return conn.SendBinary(ctx, []byte{0x01, 0x02})
+			},
+			waitErrPrefix: "context canceled while waiting to send: ",
+			failErrPrefix: "failed to write to WebSocket: ",
+		},
+		{
+			name: "Ping",
+			run: func(ctx context.Context, conn *Connection) error {
+				return conn.Ping(ctx)
+			},
+			waitErrPrefix: "context canceled while waiting to ping: ",
+			failErrPrefix: "failed to send ping: ",
+		},
+	}
+}
+
+func TestConnection_Outbound_ContextEndsBeforeReady(t *testing.T) {
+	contexts := []struct {
+		newCtx  func() (context.Context, context.CancelFunc)
+		wantErr error
+		name    string
+	}{
+		{
+			name: "canceled",
+			newCtx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+
+				return ctx, cancel
+			},
+			wantErr: context.Canceled,
+		},
+		{
+			name: "deadline exceeded",
+			newCtx: func() (context.Context, context.CancelFunc) {
+				return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			},
+			wantErr: context.DeadlineExceeded,
+		},
+	}
+
+	for _, op := range outboundOps() {
+		for _, tt := range contexts {
+			t.Run(op.name+"/"+tt.name, func(t *testing.T) {
+				conn, err := New("ws://localhost:0", &Options{})
+				assert.NoError(t, err)
+
+				ctx, cancel := tt.newCtx()
+				defer cancel()
+
+				err = op.run(ctx, conn)
+				assert.EqualError(t, err, op.waitErrPrefix+tt.wantErr.Error())
+				assert.ErrorIs(t, err, tt.wantErr)
+			})
+		}
+	}
+}
+
+func TestConnection_Outbound_ReadyWithoutSocket(t *testing.T) {
+	for _, op := range outboundOps() {
+		t.Run(op.name, func(t *testing.T) {
+			conn, err := New("ws://localhost:0", &Options{})
+			assert.NoError(t, err)
+
+			// Mark the connection as ready without ever dialing, so there is no socket.
+			close(conn.ready)
+
+			err = op.run(context.Background(), conn)
+			assert.EqualError(t, err, "connection not established")
+		})
+	}
+}
+
+func TestConnection_Outbound_ClosedConnection(t *testing.T) {
+	for _, op := range outboundOps() {
+		t.Run(op.name, func(t *testing.T) {
+			s := httptest.NewServer(createEchoWSHandler())
+			defer s.Close()
+
+			conn, err := New("ws://"+s.Listener.Addr().String(), &Options{})
+			assert.NoError(t, err)
+
+			conn.SetOnMessage(func(context.Context, []byte, bool) {})
+
+			connectErr := make(chan error, 1)
+
+			go func() {
+				connectErr <- conn.Connect(context.Background())
+			}()
+
+			select {
+			case <-conn.Ready():
+			case <-time.After(1 * time.Second):
+				t.Fatal("timeout waiting for connection")
+			}
+
+			// Close the connection normally and wait for the read loop to stop.
+			assert.NoError(t, conn.Close())
+
+			select {
+			case err := <-connectErr:
+				assert.ErrorIs(t, err, ErrConnectionClosed)
+			case <-time.After(5 * time.Second):
+				t.Fatal("timeout waiting for connection to close")
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			err = op.run(ctx, conn)
+			assert.EqualError(t, err, op.failErrPrefix+"connection closed")
+			assert.ErrorIs(t, err, ErrConnectionClosed)
+		})
+	}
+}
