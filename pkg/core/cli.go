@@ -16,6 +16,9 @@ const (
 
 	ClearTerminal = "\u001B[H\u001B[2J"
 	WelcomMessage = "Use Enter to input request and send it, Ctrl+C to exit"
+
+	// DefaultPingTimeout is how long a ping waits for the pong before it fails.
+	DefaultPingTimeout = 10 * time.Second
 )
 
 var ErrInterrupted = fmt.Errorf("interrupted")
@@ -29,6 +32,10 @@ type CLI struct {
 	done        chan struct{}
 	output      io.Writer
 	cmdFactory  CommandFactory
+	// held keeps the messages received while a ping waited for its pong, oldest first.
+	// It is only used by the goroutine that runs commands.
+	held        []Message
+	pingTimeout time.Duration
 }
 
 type RunOptions struct {
@@ -91,6 +98,7 @@ func NewCLI(cmdFactory CommandFactory, wsConn ConnectionHandler, output io.Write
 		done:        make(chan struct{}),
 		output:      output,
 		cmdFactory:  cmdFactory,
+		pingTimeout: DefaultPingTimeout,
 	}
 
 	wsConn.SetOnMessage(func(ctx context.Context, msg []byte, isBinary bool) {
@@ -130,9 +138,23 @@ func (c *CLI) onMessage(ctx context.Context, msg Message) {
 	}
 }
 
+// takeHeld removes and returns the oldest message held while a ping was waiting.
+// It returns false if no message is held.
+func (c *CLI) takeHeld() (Message, bool) {
+	if len(c.held) == 0 {
+		return Message{}, false
+	}
+
+	msg := c.held[0]
+	c.held = c.held[1:]
+
+	return msg, true
+}
+
 // Run runs the CLI with the provided options.
 // It first executes opts.Commands in order, then listens for key events and incoming
 // messages and executes the command each of them maps to, until ctx is cancelled.
+// Messages held while a ping was waiting are printed before any new event is taken.
 // It returns nil when ctx is cancelled, and an error if a command fails to be
 // created or executed.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
@@ -164,20 +186,35 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	}
 
 	for {
+		if msg, ok := c.takeHeld(); ok {
+			if err := c.printMessage(exCtx, msg); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		select {
 		case event := <-c.inputStream:
 			if err := c.handleKeyEvent(exCtx, event); err != nil {
 				return err
 			}
 		case msg := <-c.messages:
-			raw := fmt.Sprintf("print %s %s", msg.Type.String(), msg.Data)
-			if err := c.createAndExecute(exCtx, raw, "print"); err != nil {
+			if err := c.printMessage(exCtx, msg); err != nil {
 				return err
 			}
 		case <-ctx.Done():
 			return nil
 		}
 	}
+}
+
+// printMessage executes the print command for a message received from the server.
+// It returns an error if the command fails to be created or executed.
+func (c *CLI) printMessage(exCtx ExecutionContext, msg Message) error {
+	raw := fmt.Sprintf("print %s %s", msg.Type.String(), msg.Data)
+
+	return c.createAndExecute(exCtx, raw, "print")
 }
 
 // handleKeyEvent executes the command bound to the given key event in connection mode.

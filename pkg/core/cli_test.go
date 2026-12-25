@@ -782,3 +782,62 @@ func TestCLI_Run_CommandErrorWrap(t *testing.T) {
 		})
 	}
 }
+
+func TestCLI_Run_PrintsMessagesHeldDuringPingAfterIt(t *testing.T) {
+	wsConn := NewMockConnectionHandler(t)
+
+	var onMessageFunc func(context.Context, []byte, bool)
+
+	wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+		onMessageFunc = f
+	})
+
+	// Both messages reach the read loop before the pong does.
+	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(ctx context.Context) error {
+		onMessageFunc(ctx, []byte("first"), false)
+		onMessageFunc(ctx, []byte("second"), false)
+
+		return ctx.Err()
+	})
+
+	var order []string
+
+	printCmd := func(name string, err error) Executer {
+		return executerFunc(func(ExecutionContext) (Executer, error) {
+			order = append(order, name)
+
+			return nil, err
+		})
+	}
+
+	factory := NewMockCommandFactory(t)
+	factory.EXPECT().Create("print Response first").Return(printCmd("first", nil), nil).Once()
+	factory.EXPECT().Create("print Response second").Return(printCmd("second", nil), nil).Once()
+	factory.EXPECT().Create("print Response third").Return(printCmd("third", ErrInterrupted), nil).Once()
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ping := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+		if err := exCtx.Ping(); err != nil {
+			return nil, err
+		}
+
+		order = append(order, "pong")
+
+		// A message that arrives after the pong is printed after the held ones.
+		go onMessageFunc(ctx, []byte("third"), false)
+
+		return nil, nil
+	})
+
+	err := cli.Run(ctx, RunOptions{Commands: []Executer{ping}})
+
+	assert.ErrorIs(t, err, ErrInterrupted)
+	assert.Equal(t, []string{"pong", "first", "second", "third"}, order)
+}

@@ -10,6 +10,8 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewExecutionContext(t *testing.T) {
@@ -432,7 +434,7 @@ func TestExecutionContext_FormatMessage(t *testing.T) {
 func TestExecutionContext_Ping(t *testing.T) {
 	mockWsConn := NewMockConnectionHandler(t)
 
-	mockWsConn.EXPECT().Ping(t.Context()).Return(nil)
+	mockWsConn.EXPECT().Ping(mock.Anything).Return(nil)
 
 	excCtx := &executionContext{
 		ctx: t.Context(),
@@ -444,6 +446,126 @@ func TestExecutionContext_Ping(t *testing.T) {
 	err := excCtx.Ping()
 
 	assert.NoError(t, err, "Expected no error on Ping")
+}
+
+func TestExecutionContext_Ping_Failure(t *testing.T) {
+	mockWsConn := NewMockConnectionHandler(t)
+
+	mockWsConn.EXPECT().Ping(mock.Anything).Return(assert.AnError)
+
+	excCtx := &executionContext{
+		ctx: t.Context(),
+		cli: &CLI{
+			wsConn: mockWsConn,
+		},
+	}
+
+	err := excCtx.Ping()
+
+	assert.ErrorIs(t, err, assert.AnError)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// newPingCLI creates a CLI whose connection mock exposes the message callback, the
+// way the connection's read loop sees it.
+func newPingCLI(t *testing.T) (*CLI, *MockConnectionHandler, func(context.Context, []byte, bool)) {
+	t.Helper()
+
+	wsConn := NewMockConnectionHandler(t)
+
+	var onMessage func(context.Context, []byte, bool)
+
+	wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+		onMessage = f
+	})
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	cli := NewCLI(NewMockCommandFactory(t), wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+	return cli, wsConn, onMessage
+}
+
+func TestExecutionContext_Ping_HoldsMessagesDeliveredBeforePong(t *testing.T) {
+	cli, wsConn, onMessage := newPingCLI(t)
+
+	// The read loop delivers each message synchronously and only then can it see the
+	// pong, so the ping returns after both messages were taken from it.
+	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(ctx context.Context) error {
+		onMessage(ctx, []byte("first"), false)
+		onMessage(ctx, []byte{0x01, 0x02}, true)
+
+		return ctx.Err()
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	excCtx := newExecutionContext(ctx, cli, nil)
+
+	require.NoError(t, excCtx.Ping())
+
+	// No new message arrives: the waits below are served from the held ones, in
+	// arrival order.
+	msg, err := excCtx.WaitForResponse(time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, Message{Type: Response, Data: "first"}, msg)
+
+	msg, err = excCtx.WaitForResponse(time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, Message{Type: ResponseBinary, Data: "AQI="}, msg)
+
+	_, err = excCtx.WaitForResponse(10 * time.Millisecond)
+	assert.ErrorIs(t, err, context.DeadlineExceeded, "no message should be left")
+}
+
+func TestExecutionContext_Ping_Timeout(t *testing.T) {
+	cli, wsConn, _ := newPingCLI(t)
+
+	assert.Equal(t, 10*time.Second, cli.pingTimeout, "ping limit of a new CLI")
+
+	const limit = 50 * time.Millisecond
+
+	cli.pingTimeout = limit
+
+	// The server never answers: the ping only returns when its context is done.
+	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(ctx context.Context) error {
+		<-ctx.Done()
+
+		return fmt.Errorf("failed to send ping: %w", ctx.Err())
+	})
+
+	excCtx := newExecutionContext(t.Context(), cli, nil)
+
+	start := time.Now()
+	err := excCtx.Ping()
+	elapsed := time.Since(start)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.EqualError(t, err, "no pong received within 50ms: context deadline exceeded")
+	assert.GreaterOrEqual(t, elapsed, limit)
+	assert.Less(t, elapsed, 5*time.Second)
+}
+
+func TestExecutionContext_Ping_ContextCancelled(t *testing.T) {
+	cli, wsConn, _ := newPingCLI(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// The connection does not report a failure caused by a cancelled context.
+	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(pingCtx context.Context) error {
+		cancel()
+		<-pingCtx.Done()
+
+		return nil
+	})
+
+	err := newExecutionContext(ctx, cli, nil).Ping()
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestExecutionContext_SendBinaryRequest(t *testing.T) {
