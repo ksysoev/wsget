@@ -237,15 +237,47 @@ func handleError(err error) error {
 	return fmt.Errorf("connection error: %w", err)
 }
 
-// Send transmits a message over an established WebSocket connection within a given context.
-// It takes ctx of type context.Context and msg of type string as parameters.
-// It returns an error if the context is canceled or if there is a failure writing to the WebSocket.
-// The function waits for the connection to be ready before sending the message.
-func (c *Connection) Send(ctx context.Context, msg string) error {
+// frame names the kind of outbound operation that transmit performs.
+type frame int
+
+const (
+	textFrame   frame = iota // ws.Write(ctx, websocket.MessageText, payload)
+	binaryFrame              // ws.Write(ctx, websocket.MessageBinary, payload)
+	pingFrame                // ws.Ping(ctx); payload ignored; returns after the pong
+)
+
+// waitAction returns the verb used in the error reported when the context is done
+// before the connection is ready.
+func (f frame) waitAction() string {
+	if f == pingFrame {
+		return "ping"
+	}
+
+	return "send"
+}
+
+// failureLabel returns the prefix of the error reported when the operation fails.
+func (f frame) failureLabel() string {
+	if f == pingFrame {
+		return "failed to send ping"
+	}
+
+	return "failed to write to WebSocket"
+}
+
+// transmit is the only path from an outbound operation to the live connection.
+// It blocks until the connection is ready or ctx is done, reads the connection once
+// under the mutex, releases the lock and then runs the operation named by kind with
+// the caller's ctx. The payload is ignored for pingFrame.
+// It returns an error if ctx is done before the connection is ready, if there is no
+// connection, or if the operation fails; a failure caused by a canceled context is
+// not reported. ErrConnectionClosed stays detectable with errors.Is.
+// It is safe for concurrent use with Connect, Close and other transmit calls.
+func (c *Connection) transmit(ctx context.Context, kind frame, payload []byte) error {
 	select {
 	case <-c.ready:
 	case <-ctx.Done():
-		return fmt.Errorf("context canceled while waiting to send: %w", ctx.Err())
+		return fmt.Errorf("context canceled while waiting to %s: %w", kind.waitAction(), ctx.Err())
 	}
 
 	c.l.Lock()
@@ -256,73 +288,46 @@ func (c *Connection) Send(ctx context.Context, msg string) error {
 		return fmt.Errorf("connection not established")
 	}
 
-	err := ws.Write(ctx, websocket.MessageText, []byte(msg))
-	if err != nil {
-		err = handleError(err)
-		if err != nil {
-			return fmt.Errorf("failed to write to WebSocket: %w", err)
-		}
+	var err error
+
+	switch kind {
+	case textFrame:
+		err = ws.Write(ctx, websocket.MessageText, payload)
+	case binaryFrame:
+		err = ws.Write(ctx, websocket.MessageBinary, payload)
+	case pingFrame:
+		err = ws.Ping(ctx)
+	default:
+		return fmt.Errorf("unsupported frame kind: %d", kind)
+	}
+
+	if err = handleError(err); err != nil {
+		return fmt.Errorf("%s: %w", kind.failureLabel(), err)
 	}
 
 	return nil
+}
+
+// Send transmits a message over an established WebSocket connection within a given context.
+// It takes ctx of type context.Context and msg of type string as parameters.
+// It returns an error if the context is canceled or if there is a failure writing to the WebSocket.
+// The function waits for the connection to be ready before sending the message.
+func (c *Connection) Send(ctx context.Context, msg string) error {
+	return c.transmit(ctx, textFrame, []byte(msg))
 }
 
 // SendBinary transmits binary data over an established WebSocket connection within a given context.
 // It takes ctx of type context.Context and data of type []byte as parameters.
 // It returns an error if the context is canceled or if there is a failure writing to the WebSocket.
 func (c *Connection) SendBinary(ctx context.Context, data []byte) error {
-	select {
-	case <-c.ready:
-	case <-ctx.Done():
-		return fmt.Errorf("context canceled while waiting to send: %w", ctx.Err())
-	}
-
-	c.l.Lock()
-	ws := c.ws
-	c.l.Unlock()
-
-	if ws == nil {
-		return fmt.Errorf("connection not established")
-	}
-
-	err := ws.Write(ctx, websocket.MessageBinary, data)
-	if err != nil {
-		err = handleError(err)
-		if err != nil {
-			return fmt.Errorf("failed to write to WebSocket: %w", err)
-		}
-	}
-
-	return nil
+	return c.transmit(ctx, binaryFrame, data)
 }
 
 // Ping sends a ping frame to the WebSocket server to check the connection's liveness.
 // It takes ctx of type context.Context as a parameter.
 // It returns an error if the context is canceled or if there is a failure sending the ping
 func (c *Connection) Ping(ctx context.Context) error {
-	select {
-	case <-c.ready:
-	case <-ctx.Done():
-		return fmt.Errorf("context canceled while waiting to ping: %w", ctx.Err())
-	}
-
-	c.l.Lock()
-	ws := c.ws
-	c.l.Unlock()
-
-	if ws == nil {
-		return fmt.Errorf("connection not established")
-	}
-
-	err := ws.Ping(ctx)
-	if err != nil {
-		err = handleError(err)
-		if err != nil {
-			return fmt.Errorf("failed to send ping: %w", err)
-		}
-	}
-
-	return nil
+	return c.transmit(ctx, pingFrame, nil)
 }
 
 // Close shuts down an established WebSocket connection gracefully.
