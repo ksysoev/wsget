@@ -437,6 +437,13 @@ func TestHandleError_Closure(t *testing.T) {
 			wantClosed: true,
 			wantNormal: true,
 		},
+		{
+			name:       "closure without a status code",
+			err:        websocket.CloseError{Code: websocket.StatusNoStatusRcvd},
+			wantClosed: true,
+			wantNormal: true,
+		},
+		{name: "going away closure", err: websocket.CloseError{Code: websocket.StatusGoingAway}},
 		{name: "abnormal closure", err: websocket.CloseError{Code: websocket.StatusInternalError}},
 		{name: "EOF", err: io.EOF, wantClosed: true},
 		{name: "closed network connection", err: net.ErrClosed, wantClosed: true},

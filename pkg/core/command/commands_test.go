@@ -24,6 +24,10 @@ func TestExit_Execute(t *testing.T) {
 	if !errors.Is(err, core.ErrInterrupted) {
 		t.Errorf("Exit.Execute() error = %v, wantErr interrupted", err)
 	}
+
+	if !errors.Is(err, core.ErrExit) {
+		t.Errorf("Exit.Execute() error = %v, wantErr exit", err)
+	}
 }
 
 func TestPrintMsg_Execute(t *testing.T) {

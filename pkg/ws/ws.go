@@ -23,7 +23,8 @@ const (
 // ErrConnectionClosed is returned when the connection is closed, whatever the reason.
 var ErrConnectionClosed = errors.New("connection closed")
 
-// ErrNormalClosure is returned when the peer closes the connection with a normal closure (status 1000).
+// ErrNormalClosure is returned when the peer closes the connection with a normal closure: status 1000, or a
+// close frame that carries no status code (reported as status 1005).
 // It wraps ErrConnectionClosed, so errors.Is matches both.
 var ErrNormalClosure = fmt.Errorf("%w: normal closure", ErrConnectionClosed)
 
@@ -221,7 +222,8 @@ func (c *Connection) handleMessage(ctx context.Context, msgType websocket.Messag
 // It takes an err parameter of type error and returns an error value.
 // The method returns nil if the error is nil or context.Canceled.
 // It returns ErrConnectionClosed if the error is io.EOF, net.ErrClosed or syscall.EPIPE, and ErrNormalClosure,
-// which wraps ErrConnectionClosed, if it is a websocket.CloseError with websocket.StatusNormalClosure.
+// which wraps ErrConnectionClosed, if it is a websocket.CloseError with websocket.StatusNormalClosure or
+// websocket.StatusNoStatusRcvd (a close frame without a status code).
 // It returns a formatted error message if the error is a websocket.CloseError with any other close code.
 func handleError(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
@@ -234,7 +236,7 @@ func handleError(err error) error {
 
 	var ce websocket.CloseError
 	if errors.As(err, &ce) {
-		if ce.Code == websocket.StatusNormalClosure {
+		if ce.Code == websocket.StatusNormalClosure || ce.Code == websocket.StatusNoStatusRcvd {
 			return ErrNormalClosure
 		}
 

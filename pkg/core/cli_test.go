@@ -717,7 +717,43 @@ func TestCLI_Run_CancelledContextSkipsPendingCommands(t *testing.T) {
 
 	err := cli.Run(ctx, RunOptions{Commands: []Executer{cmd}})
 
+	assert.ErrorIs(t, err, ErrCommandsUnfinished)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.EqualError(t, err, context.Canceled.Error())
+}
+
+func TestCLI_Run_CancelledAfterPendingCommandsFinished(t *testing.T) {
+	cli, _ := newCLIWithBufferOutput(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// The only queued command finishes and cancels the context: nothing is left unfinished.
+	cmd := executerFunc(func(ExecutionContext) (Executer, error) {
+		cancel()
+
+		return nil, nil
+	})
+
+	err := cli.Run(ctx, RunOptions{Commands: []Executer{cmd}})
+
 	assert.NoError(t, err)
+}
+
+func TestCLI_Run_PendingExitIsNotUnfinished(t *testing.T) {
+	cli, _ := newCLIWithBufferOutput(t)
+
+	exit := executerFunc(func(ExecutionContext) (Executer, error) {
+		return nil, ErrExit
+	})
+
+	// No expectations: the exit ends the run before the next command.
+	next := NewMockExecuter(t)
+
+	err := cli.Run(context.Background(), RunOptions{Commands: []Executer{exit, next}})
+
+	assert.ErrorIs(t, err, ErrExit)
+	assert.ErrorIs(t, err, ErrInterrupted)
+	assert.NotErrorIs(t, err, ErrCommandsUnfinished)
 }
 
 func TestCLI_Run_CommandErrorWrap(t *testing.T) {
@@ -728,14 +764,16 @@ func TestCLI_Run_CommandErrorWrap(t *testing.T) {
 	})
 
 	tests := []struct {
-		trigger func(cli *CLI, onMessage func(context.Context, []byte, bool))
-		name    string
-		raw     string
-		pending []Executer
+		trigger        func(cli *CLI, onMessage func(context.Context, []byte, bool))
+		name           string
+		raw            string
+		pending        []Executer
+		wantUnfinished bool
 	}{
 		{
-			name:    "pending command",
-			pending: []Executer{failing},
+			name:           "pending command",
+			pending:        []Executer{failing},
+			wantUnfinished: true,
 		},
 		{
 			name: "command from key event",
@@ -784,6 +822,7 @@ func TestCLI_Run_CommandErrorWrap(t *testing.T) {
 
 			assert.ErrorIs(t, err, errBoom)
 			assert.EqualError(t, err, "failed to execute command: boom")
+			assert.Equal(t, tt.wantUnfinished, errors.Is(err, ErrCommandsUnfinished))
 		})
 	}
 }

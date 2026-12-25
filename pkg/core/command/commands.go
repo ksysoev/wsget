@@ -152,9 +152,9 @@ func NewExit() *Exit {
 }
 
 // Execute method implements the Execute method of the core.Executer interface.
-// It returns an error indicating that the program was interrupted.
+// It returns core.ErrExit, which wraps core.ErrInterrupted, to tell that the session ends because it was asked to.
 func (c *Exit) Execute(_ core.ExecutionContext) (core.Executer, error) {
-	return nil, core.ErrInterrupted
+	return nil, core.ErrExit
 }
 
 type WaitForResp struct {
