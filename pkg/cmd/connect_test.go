@@ -1,17 +1,21 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/ksysoev/wsget/pkg/core/command"
+	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -335,4 +339,123 @@ func TestRunConnectCmd_SuccessConnect(t *testing.T) {
 
 	err := runConnectCmd(ctx, args, []string{url})
 	assert.NoError(t, err)
+}
+
+func TestSaveHistory(t *testing.T) {
+	t.Run("Saved", func(t *testing.T) {
+		fileName := filepath.Join(t.TempDir(), "history")
+
+		h := history.NewHistory(fileName)
+		h.AddRequest("request1")
+
+		var stderr bytes.Buffer
+
+		saveHistory(&stderr, h)
+
+		assert.Empty(t, stderr.String())
+
+		content, err := os.ReadFile(fileName)
+		assert.NoError(t, err)
+		assert.Equal(t, "request1\n", string(content))
+	})
+
+	t.Run("FailedSave", func(t *testing.T) {
+		// A directory cannot be opened for writing, so the save fails for any user.
+		fileName := filepath.Join(t.TempDir(), "history_dir")
+		assert.NoError(t, os.Mkdir(fileName, 0o755))
+
+		h := history.NewHistory(fileName)
+		h.AddRequest("request1")
+
+		var stderr bytes.Buffer
+
+		saveHistory(&stderr, h)
+
+		out := stderr.String()
+		assert.True(t, strings.HasPrefix(out, "Warning: "), "unexpected warning: %q", out)
+		assert.Contains(t, out, "history_dir")
+		assert.Equal(t, 1, strings.Count(out, "\n"), "expected exactly one warning line")
+		assert.True(t, strings.HasSuffix(out, "\n"))
+	})
+}
+
+// captureOutput runs fn with os.Stdout and os.Stderr redirected to files and returns what fn wrote to each.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	outFile, err := os.Create(filepath.Join(dir, "stdout"))
+	assert.NoError(t, err)
+
+	errFile, err := os.Create(filepath.Join(dir, "stderr"))
+	assert.NoError(t, err)
+
+	origStdout, origStderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outFile, errFile
+
+	defer func() {
+		os.Stdout, os.Stderr = origStdout, origStderr
+	}()
+
+	fn()
+
+	assert.NoError(t, outFile.Close())
+	assert.NoError(t, errFile.Close())
+
+	outBytes, err := os.ReadFile(outFile.Name())
+	assert.NoError(t, err)
+
+	errBytes, err := os.ReadFile(errFile.Name())
+	assert.NoError(t, err)
+
+	return string(outBytes), string(errBytes)
+}
+
+func TestRunConnectCmd_FailedHistorySave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not stop root from writing")
+	}
+
+	server := httptest.NewServer(createEchoWSHandler())
+	defer server.Close()
+
+	url := "ws://" + server.Listener.Addr().String()
+
+	run := func(configDir string) (stdout, stderr string) {
+		args := &flags{
+			request:      "test request",
+			waitResponse: 1,
+			noInput:      true,
+			configDir:    configDir,
+		}
+
+		return captureOutput(t, func() {
+			assert.NoError(t, runConnectCmd(context.Background(), args, []string{url}))
+		})
+	}
+
+	wantStdout, stderr := run(t.TempDir())
+	assert.Empty(t, stderr)
+
+	// Read-only history files load fine and fail to save.
+	configDir := t.TempDir()
+	for _, name := range []string{historyFilename, historyCmdFilename, historyBinaryFilename} {
+		assert.NoError(t, os.WriteFile(filepath.Join(configDir, name), nil, 0o400))
+	}
+
+	stdout, stderr := run(configDir)
+
+	assert.Equal(t, wantStdout, stdout)
+
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	assert.Len(t, lines, 3)
+
+	for _, line := range lines {
+		assert.True(t, strings.HasPrefix(line, "Warning: "), "unexpected warning: %q", line)
+	}
+
+	for _, name := range []string{historyFilename, historyCmdFilename, historyBinaryFilename} {
+		assert.Contains(t, stderr, filepath.Join(configDir, name)+`"`)
+	}
 }

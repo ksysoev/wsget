@@ -3,6 +3,8 @@ package history
 import (
 	"bufio"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -159,6 +161,27 @@ func TestHistory_Close(t *testing.T) {
 			assert.Equal(t, tt.expectedLines, lines)
 		})
 	}
+}
+
+func TestHistory_Close_ShorterOverLonger(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	existing := strings.Repeat("a rather long old request\n", 20)
+	assert.NoError(t, os.WriteFile(fileName, []byte(existing), 0o600))
+
+	h := NewHistory(fileName)
+	h.AddRequest("new1")
+	h.AddRequest("multi\nline")
+
+	assert.NoError(t, h.Close())
+
+	content, err := os.ReadFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, "new1\nmulti\\nline\n", string(content))
+
+	loaded, err := LoadFromFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"new1", "multi\nline"}, loaded.requests)
 }
 
 func TestHistory_AddRequest(t *testing.T) {

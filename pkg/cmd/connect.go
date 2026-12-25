@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -94,21 +95,21 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return fmt.Errorf("failed to load request history: %w", err)
 	}
 
-	defer func() { _ = reqHistory.Close() }()
+	defer saveHistory(os.Stderr, reqHistory)
 
 	cmdHistory, err := history.LoadFromFile(filepath.Join(args.configDir, historyCmdFilename))
 	if err != nil {
 		return fmt.Errorf("failed to load command history: %w", err)
 	}
 
-	defer func() { _ = cmdHistory.Close() }()
+	defer saveHistory(os.Stderr, cmdHistory)
 
 	binHistory, err := history.LoadFromFile(filepath.Join(args.configDir, historyBinaryFilename))
 	if err != nil {
 		return fmt.Errorf("failed to load binary history: %w", err)
 	}
 
-	defer func() { _ = binHistory.Close() }()
+	defer saveHistory(os.Stderr, binHistory)
 
 	macroRepo, err := macro.LoadMacroForDomain(filepath.Join(args.configDir, macroDir), wsConn.Hostname())
 	if err != nil {
@@ -182,6 +183,15 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	fmt.Println("Error:", err)
 
 	return nil
+}
+
+// saveHistory saves a history by closing it and reports a failed save as a warning.
+// It takes stderr of type io.Writer, where the warning goes, and h of type io.Closer, the history to save.
+// A failed save writes one warning line to stderr; it is not returned, so it does not change the exit code.
+func saveHistory(stderr io.Writer, h io.Closer) {
+	if err := h.Close(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Warning: %v\n", err)
+	}
 }
 
 // validateArgs checks the validity of the provided WebSocket URL and flags.
