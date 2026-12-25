@@ -435,7 +435,8 @@ func TestCLI_OnKeyEvent_NonBlockingAfterRunExits(t *testing.T) {
 	cancel()
 
 	select {
-	case <-errCh:
+	case err := <-errCh:
+		assert.NoError(t, err)
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("Run did not exit after context cancellation")
 	}
@@ -483,7 +484,8 @@ func TestCLI_OnMessage_NonBlockingAfterRunExits(t *testing.T) {
 	cancel()
 
 	select {
-	case <-errCh:
+	case err := <-errCh:
+		assert.NoError(t, err)
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("Run did not exit after context cancellation")
 	}
