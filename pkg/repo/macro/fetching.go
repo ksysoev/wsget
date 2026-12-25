@@ -1,8 +1,10 @@
 package macro
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
@@ -45,9 +47,14 @@ func download(ctx context.Context, filepath, url string, timeout time.Duration) 
 		return fmt.Errorf("fail to download macro: %s", resp.Status)
 	}
 
-	cfg, err := newConfig(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return newFetchError(ctx, reqCtx, timeout, err)
+	}
+
+	cfg, err := newConfig(bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("fail to download macro: %w", err)
 	}
 
 	cfg.SetSource(url)
@@ -77,7 +84,7 @@ func download(ctx context.Context, filepath, url string, timeout time.Duration) 
 // newFetchError builds the error for a request or a response body read that failed.
 // It takes ctx, the caller's context, reqCtx, the request's context that carries the time limit,
 // timeout of type time.Duration, that limit, and err, the failure itself.
-// It looks at the contexts and not at err, because a failed body read comes back from the YAML decoder as plain text.
+// It must not be used for a failure to parse or validate the file: those are not caused by the contexts.
 // It returns an error that wraps ctx's error when the caller's context is done, context.DeadlineExceeded
 // when only the time limit expired, and err otherwise.
 func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, err error) error {
