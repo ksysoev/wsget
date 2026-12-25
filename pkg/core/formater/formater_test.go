@@ -224,7 +224,7 @@ func TestFormat_UnexpectedTextMessageType(t *testing.T) {
 	formater := NewFormat()
 
 	_, err := formater.formatTextMessage(core.MessageType(99), "test")
-	assert.ErrorContains(t, err, "unexpected message type")
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestFormat_UnexpectedJSONMessageType(t *testing.T) {
@@ -235,7 +235,7 @@ func TestFormat_UnexpectedJSONMessageType(t *testing.T) {
 	}
 
 	_, err := formater.formatJSONMessage(core.MessageType(99), testData)
-	assert.ErrorContains(t, err, "unexpected message type")
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestFormatMessage_UnexpectedType(t *testing.T) {
@@ -243,11 +243,11 @@ func TestFormatMessage_UnexpectedType(t *testing.T) {
 
 	// Test with text data
 	_, err := formater.FormatMessage(core.MessageType(99), "test")
-	assert.ErrorContains(t, err, "unexpected message type")
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 
 	// Test with JSON data
 	_, err = formater.FormatMessage(core.MessageType(99), `{"test": "data"}`)
-	assert.ErrorContains(t, err, "unexpected message type")
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestJSONFormat_FormatRequest(t *testing.T) {

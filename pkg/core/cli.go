@@ -323,38 +323,35 @@ const (
 	ResponseBinary
 )
 
+// messageTypeNames is the only place that gives message types their names:
+// String and ParseMessageType both read it.
+var messageTypeNames = map[MessageType]string{
+	Request:        "Request",
+	Response:       "Response",
+	RequestBinary:  "RequestBinary",
+	ResponseBinary: "ResponseBinary",
+}
+
 // String returns the name of the message type, as used by the print command.
-// ParseMessageType is its inverse; keep the two in step.
+// It returns "Not defined" for a value that is not a defined message type.
 func (mt MessageType) String() string {
-	switch mt {
-	case Request:
-		return "Request"
-	case Response:
-		return "Response"
-	case RequestBinary:
-		return "RequestBinary"
-	case ResponseBinary:
-		return "ResponseBinary"
-	default:
-		return "Not defined"
+	if name, ok := messageTypeNames[mt]; ok {
+		return name
 	}
+
+	return "Not defined"
 }
 
 // ParseMessageType returns the message type with the given name, as String reports it.
 // It returns an error if no message type has that name.
 func ParseMessageType(name string) (MessageType, error) {
-	switch name {
-	case "Request":
-		return Request, nil
-	case "Response":
-		return Response, nil
-	case "RequestBinary":
-		return RequestBinary, nil
-	case "ResponseBinary":
-		return ResponseBinary, nil
-	default:
-		return 0, fmt.Errorf("invalid message type: %s", name)
+	for msgType, typeName := range messageTypeNames {
+		if typeName == name {
+			return msgType, nil
+		}
 	}
+
+	return 0, fmt.Errorf("invalid message type: %s", name)
 }
 
 type Message struct {
