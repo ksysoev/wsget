@@ -167,7 +167,7 @@ func TestHistory_Close_ShorterOverLonger(t *testing.T) {
 	fileName := filepath.Join(t.TempDir(), "history")
 
 	existing := strings.Repeat("a rather long old request\n", 20)
-	assert.NoError(t, os.WriteFile(fileName, []byte(existing), HistoryFileRigths))
+	assert.NoError(t, os.WriteFile(fileName, []byte(existing), 0o600))
 
 	h := NewHistory(fileName)
 	h.AddRequest("new1")
