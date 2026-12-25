@@ -91,14 +91,34 @@ func (h *History) readRequests(r io.Reader) error {
 
 // Close writes the recent requests to the file and closes the file.
 // The file is truncated first, so the saved requests replace its whole previous content.
-// It returns an error if the operation fails.
+// The file is closed even when writing fails.
+// It returns an error if the operation fails; a failure to write and a failure to close are both reported.
 func (h *History) Close() error {
 	fileHandler, err := os.OpenFile(h.fileName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, HistoryFileRigths)
 	if err != nil {
 		return fmt.Errorf("failed to open history file %q for writing: %w", h.fileName, err)
 	}
 
-	writer := bufio.NewWriter(fileHandler)
+	return h.saveRequests(fileHandler)
+}
+
+// saveRequests writes the recent requests to f, one per line, and closes f.
+// f is closed on every path, also when writing or flushing fails.
+// It returns the write or flush error and the close error, joined when both occur.
+func (h *History) saveRequests(f io.WriteCloser) error {
+	err := h.writeRequests(f)
+
+	if closeErr := f.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("failed to close history file %q: %w", h.fileName, closeErr))
+	}
+
+	return err
+}
+
+// writeRequests writes the recent requests to w, one per line, with newlines inside a request escaped as "\n".
+// It returns an error if writing or flushing fails.
+func (h *History) writeRequests(w io.Writer) error {
+	writer := bufio.NewWriter(w)
 
 	var pos int
 	if len(h.requests) < h.limit {
@@ -123,10 +143,6 @@ func (h *History) Close() error {
 
 	if err := writer.Flush(); err != nil {
 		return fmt.Errorf("failed to flush history file %q: %w", h.fileName, err)
-	}
-
-	if err := fileHandler.Close(); err != nil {
-		return fmt.Errorf("failed to close history file %q: %w", h.fileName, err)
 	}
 
 	return nil
