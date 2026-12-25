@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -855,4 +856,82 @@ func TestRunConnectCmd_FailedHistorySave(t *testing.T) {
 	for _, name := range []string{historyFilename, historyCmdFilename, historyBinaryFilename} {
 		assert.Contains(t, stderr, filepath.Join(configDir, name)+`"`)
 	}
+}
+
+func TestRunConnectCmd_ConfigPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	server := httptest.NewServer(createEchoWSHandler())
+	defer server.Close()
+
+	url := "ws://" + server.Listener.Addr().String()
+	historyFiles := []string{historyFilename, historyCmdFilename, historyBinaryFilename}
+
+	run := func(t *testing.T, configDir string) {
+		t.Helper()
+
+		args := &flags{
+			request:      "test request",
+			waitResponse: 1,
+			noInput:      true,
+			configDir:    configDir,
+		}
+
+		_, stderr := captureOutput(t, func() {
+			assert.NoError(t, runConnectCmd(context.Background(), args, []string{url}))
+		})
+
+		assert.Empty(t, stderr)
+	}
+
+	assertMode := func(t *testing.T, path string, want os.FileMode) {
+		t.Helper()
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), path)
+	}
+
+	t.Run("new directory and files are owner only", func(t *testing.T) {
+		configDir := filepath.Join(t.TempDir(), "config")
+
+		run(t, configDir)
+
+		assertMode(t, configDir, 0o700)
+		assertMode(t, filepath.Join(configDir, macroDir), 0o700)
+
+		for _, name := range historyFiles {
+			assertMode(t, filepath.Join(configDir, name), 0o600)
+		}
+	})
+
+	t.Run("existing directory keeps its mode and existing files are restricted", func(t *testing.T) {
+		configDir := filepath.Join(t.TempDir(), "config")
+
+		require.NoError(t, os.Mkdir(configDir, 0o700))
+		// Chmod sets the mode exactly, whatever the umask is.
+		require.NoError(t, os.Chmod(configDir, 0o755))
+
+		for _, name := range historyFiles {
+			path := filepath.Join(configDir, name)
+
+			require.NoError(t, os.WriteFile(path, []byte("old request\n"), 0o600))
+			require.NoError(t, os.Chmod(path, 0o644))
+		}
+
+		run(t, configDir)
+
+		assertMode(t, configDir, 0o755)
+		assertMode(t, filepath.Join(configDir, macroDir), 0o700)
+
+		for _, name := range historyFiles {
+			assertMode(t, filepath.Join(configDir, name), 0o600)
+		}
+
+		saved, err := os.ReadFile(filepath.Join(configDir, historyFilename))
+		require.NoError(t, err)
+		assert.Contains(t, string(saved), "old request\n")
+	})
 }

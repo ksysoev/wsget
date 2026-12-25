@@ -7,12 +7,18 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
 const (
-	HistoryFileRigths = 0o644
+	// HistoryFileRigths is the mode of a history file that is created: only its owner can read and write it,
+	// because saved requests often carry tokens and passwords.
+	HistoryFileRigths = 0o600
 	DefaultLimit      = 100
+
+	// othersPermMask is the permission bits of the group and of other users.
+	othersPermMask = 0o077
 
 	// formatHeader is the first line of a history file whose requests are saved with backslashes escaped.
 	// A file without it was saved by an older version, which escaped only newlines.
@@ -50,12 +56,18 @@ func NewHistory(fileName string) *History {
 // A newline within a request is stored as "\n" and a backslash as "\\"; both are restored on load.
 // A file saved by an older version, which did not escape backslashes, is read the way that version read it.
 // A last line without a trailing newline is loaded like any other line.
+// A missing file is created, readable and writable by its owner only.
+// An existing file that the group or other users can access loses those permissions; if they cannot be
+// removed the file is loaded all the same, and Close reports it.
 // Returns a pointer to a History instance or an error if the file cannot be opened, read or closed.
 func LoadFromFile(fileName string) (*History, error) {
 	fileHandler, err := os.OpenFile(fileName, os.O_RDONLY|os.O_CREATE, HistoryFileRigths)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open history file: %w", err)
 	}
+
+	// Best effort: a file that cannot be restricted is still loaded, and Close reports the failure.
+	_ = restrictToOwner(fileHandler)
 
 	h := NewHistory(fileName)
 
@@ -155,14 +167,68 @@ func unescapeRequest(line string) string {
 // Close writes the recent requests to the file and closes the file.
 // The file is truncated first, so the saved requests replace its whole previous content.
 // The file is closed even when writing fails.
-// It returns an error if the operation fails; a failure to write and a failure to close are both reported.
+// A missing file is created, readable and writable by its owner only.
+// An existing file that the group or other users can access loses those permissions before the requests are written;
+// if they cannot be removed the requests are saved all the same.
+// It returns an error if the operation fails; a failure to restrict the permissions, a failure to write
+// and a failure to close are all reported.
 func (h *History) Close() error {
 	fileHandler, err := os.OpenFile(h.fileName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, HistoryFileRigths)
 	if err != nil {
 		return fmt.Errorf("failed to open history file %q for writing: %w", h.fileName, err)
 	}
 
-	return h.saveRequests(fileHandler)
+	return h.save(fileHandler)
+}
+
+// modeFile is an open file whose mode can be read and changed.
+type modeFile interface {
+	Stat() (os.FileInfo, error)
+	Chmod(mode os.FileMode) error
+}
+
+// save restricts the permissions of the open history file f to its owner, writes the recent requests to it and closes it.
+// The requests are written even when the permissions cannot be restricted.
+// It returns the restriction error and the error of saveRequests, joined when both occur.
+func (h *History) save(f interface {
+	modeFile
+	io.WriteCloser
+}) error {
+	var err error
+
+	if restrictErr := restrictToOwner(f); restrictErr != nil {
+		err = fmt.Errorf("failed to restrict permissions of history file %q: %w", h.fileName, restrictErr)
+	}
+
+	return errors.Join(err, h.saveRequests(f))
+}
+
+// restrictToOwner removes the permissions of the group and of other users from the open file f.
+// The owner's permissions are kept as they are, and a file that only its owner can access is not touched.
+// Only a regular file is changed: a history file can be a symbolic link to a device such as /dev/null,
+// whose mode must stay as it is. A link to a regular file is followed, so its target is restricted.
+// It does nothing on Windows, where these permission bits do not control access.
+// It returns an error if the file's mode cannot be read or changed.
+func restrictToOwner(f modeFile) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+
+	perm := info.Mode().Perm()
+	if perm&othersPermMask == 0 {
+		return nil
+	}
+
+	return f.Chmod(perm &^ othersPermMask)
 }
 
 // saveRequests writes the recent requests to f, one per line, and closes f.
