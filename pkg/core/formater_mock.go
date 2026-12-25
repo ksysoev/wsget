@@ -20,7 +20,7 @@ func (_m *MockFormater) EXPECT() *MockFormater_Expecter {
 }
 
 // FormatForFile provides a mock function with given fields: msgType, msgData
-func (_m *MockFormater) FormatForFile(msgType string, msgData string) (string, error) {
+func (_m *MockFormater) FormatForFile(msgType MessageType, msgData string) (string, error) {
 	ret := _m.Called(msgType, msgData)
 
 	if len(ret) == 0 {
@@ -29,16 +29,16 @@ func (_m *MockFormater) FormatForFile(msgType string, msgData string) (string, e
 
 	var r0 string
 	var r1 error
-	if rf, ok := ret.Get(0).(func(string, string) (string, error)); ok {
+	if rf, ok := ret.Get(0).(func(MessageType, string) (string, error)); ok {
 		return rf(msgType, msgData)
 	}
-	if rf, ok := ret.Get(0).(func(string, string) string); ok {
+	if rf, ok := ret.Get(0).(func(MessageType, string) string); ok {
 		r0 = rf(msgType, msgData)
 	} else {
 		r0 = ret.Get(0).(string)
 	}
 
-	if rf, ok := ret.Get(1).(func(string, string) error); ok {
+	if rf, ok := ret.Get(1).(func(MessageType, string) error); ok {
 		r1 = rf(msgType, msgData)
 	} else {
 		r1 = ret.Error(1)
@@ -53,15 +53,15 @@ type MockFormater_FormatForFile_Call struct {
 }
 
 // FormatForFile is a helper method to define mock.On call
-//   - msgType string
+//   - msgType MessageType
 //   - msgData string
 func (_e *MockFormater_Expecter) FormatForFile(msgType interface{}, msgData interface{}) *MockFormater_FormatForFile_Call {
 	return &MockFormater_FormatForFile_Call{Call: _e.mock.On("FormatForFile", msgType, msgData)}
 }
 
-func (_c *MockFormater_FormatForFile_Call) Run(run func(msgType string, msgData string)) *MockFormater_FormatForFile_Call {
+func (_c *MockFormater_FormatForFile_Call) Run(run func(msgType MessageType, msgData string)) *MockFormater_FormatForFile_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].(string))
+		run(args[0].(MessageType), args[1].(string))
 	})
 	return _c
 }
@@ -71,13 +71,13 @@ func (_c *MockFormater_FormatForFile_Call) Return(_a0 string, _a1 error) *MockFo
 	return _c
 }
 
-func (_c *MockFormater_FormatForFile_Call) RunAndReturn(run func(string, string) (string, error)) *MockFormater_FormatForFile_Call {
+func (_c *MockFormater_FormatForFile_Call) RunAndReturn(run func(MessageType, string) (string, error)) *MockFormater_FormatForFile_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // FormatMessage provides a mock function with given fields: msgType, msgData
-func (_m *MockFormater) FormatMessage(msgType string, msgData string) (string, error) {
+func (_m *MockFormater) FormatMessage(msgType MessageType, msgData string) (string, error) {
 	ret := _m.Called(msgType, msgData)
 
 	if len(ret) == 0 {
@@ -86,16 +86,16 @@ func (_m *MockFormater) FormatMessage(msgType string, msgData string) (string, e
 
 	var r0 string
 	var r1 error
-	if rf, ok := ret.Get(0).(func(string, string) (string, error)); ok {
+	if rf, ok := ret.Get(0).(func(MessageType, string) (string, error)); ok {
 		return rf(msgType, msgData)
 	}
-	if rf, ok := ret.Get(0).(func(string, string) string); ok {
+	if rf, ok := ret.Get(0).(func(MessageType, string) string); ok {
 		r0 = rf(msgType, msgData)
 	} else {
 		r0 = ret.Get(0).(string)
 	}
 
-	if rf, ok := ret.Get(1).(func(string, string) error); ok {
+	if rf, ok := ret.Get(1).(func(MessageType, string) error); ok {
 		r1 = rf(msgType, msgData)
 	} else {
 		r1 = ret.Error(1)
@@ -110,15 +110,15 @@ type MockFormater_FormatMessage_Call struct {
 }
 
 // FormatMessage is a helper method to define mock.On call
-//   - msgType string
+//   - msgType MessageType
 //   - msgData string
 func (_e *MockFormater_Expecter) FormatMessage(msgType interface{}, msgData interface{}) *MockFormater_FormatMessage_Call {
 	return &MockFormater_FormatMessage_Call{Call: _e.mock.On("FormatMessage", msgType, msgData)}
 }
 
-func (_c *MockFormater_FormatMessage_Call) Run(run func(msgType string, msgData string)) *MockFormater_FormatMessage_Call {
+func (_c *MockFormater_FormatMessage_Call) Run(run func(msgType MessageType, msgData string)) *MockFormater_FormatMessage_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].(string))
+		run(args[0].(MessageType), args[1].(string))
 	})
 	return _c
 }
@@ -128,7 +128,7 @@ func (_c *MockFormater_FormatMessage_Call) Return(_a0 string, _a1 error) *MockFo
 	return _c
 }
 
-func (_c *MockFormater_FormatMessage_Call) RunAndReturn(run func(string, string) (string, error)) *MockFormater_FormatMessage_Call {
+func (_c *MockFormater_FormatMessage_Call) RunAndReturn(run func(MessageType, string) (string, error)) *MockFormater_FormatMessage_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -3,13 +3,14 @@ package formater
 import (
 	"testing"
 
+	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestFormat_FormatMessage(t *testing.T) {
 	formater := NewFormat()
 
-	formattedTextMsg, err := formater.FormatMessage("Request", "TestFormat_FormatMessage")
+	formattedTextMsg, err := formater.FormatMessage(core.Request, "TestFormat_FormatMessage")
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -19,7 +20,7 @@ func TestFormat_FormatMessage(t *testing.T) {
 		t.Errorf("Unexpected formatted message: %v", formattedTextMsg)
 	}
 
-	formattedJSONMsg, err := formater.FormatMessage("Response", `{"status": 200, "body": "TestFormat_FormatMessage"}`)
+	formattedJSONMsg, err := formater.FormatMessage(core.Response, `{"status": 200, "body": "TestFormat_FormatMessage"}`)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -31,7 +32,7 @@ func TestFormat_FormatMessage(t *testing.T) {
 
 	testString := `{"status": 200, "body": "TestFormat_FormatMessage"`
 
-	formattedInvalidJSONMsg, err := formater.FormatMessage("Response", testString)
+	formattedInvalidJSONMsg, err := formater.FormatMessage(core.Response, testString)
 	if err != nil {
 		t.Errorf("Expected to get no error, but got %v", err)
 	}
@@ -40,7 +41,7 @@ func TestFormat_FormatMessage(t *testing.T) {
 		t.Errorf("Expected formated plain string, but got %v", formattedInvalidJSONMsg)
 	}
 
-	formattedUnknownMsg, err := formater.FormatMessage("NotDefined", "unknown message type")
+	formattedUnknownMsg, err := formater.FormatMessage(core.MessageType(99), "unknown message type")
 	if err == nil {
 		t.Errorf("Expected error, but got nil")
 	}
@@ -53,7 +54,7 @@ func TestFormat_FormatMessage(t *testing.T) {
 func TestFormat_FormatForFile(t *testing.T) {
 	formater := NewFormat()
 
-	formattedTextMsg, err := formater.FormatForFile("Request", "TestFormat_FormatForFile")
+	formattedTextMsg, err := formater.FormatForFile(core.Request, "TestFormat_FormatForFile")
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -63,7 +64,7 @@ func TestFormat_FormatForFile(t *testing.T) {
 		t.Errorf("Unexpected formatted message: %v", formattedTextMsg)
 	}
 
-	formattedJSONMsg, err := formater.FormatForFile("Response", `{"status": 200, "body": "TestFormat_FormatForFile"}`)
+	formattedJSONMsg, err := formater.FormatForFile(core.Response, `{"status": 200, "body": "TestFormat_FormatForFile"}`)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -73,7 +74,7 @@ func TestFormat_FormatForFile(t *testing.T) {
 		t.Errorf("Unexpected formatted message: %v", formattedJSONMsg)
 	}
 
-	formattedInvalidJSONMsg, err := formater.FormatForFile("Response", `{"status": 200, "body": "TestFormat_FormatForFile"`)
+	formattedInvalidJSONMsg, err := formater.FormatForFile(core.Response, `{"status": 200, "body": "TestFormat_FormatForFile"`)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestFormat_formatTextMessage(t *testing.T) {
 
 	requestData := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
 
-	formattedRequestMsg, err := formater.formatTextMessage("Request", requestData)
+	formattedRequestMsg, err := formater.formatTextMessage(core.Request, requestData)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -102,7 +103,7 @@ func TestFormat_formatTextMessage(t *testing.T) {
 	// Test response message formatting
 	responseData := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nHello, world!"
 
-	formattedResponseMsg, err := formater.formatTextMessage("Response", responseData)
+	formattedResponseMsg, err := formater.formatTextMessage(core.Response, responseData)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -114,7 +115,7 @@ func TestFormat_formatTextMessage(t *testing.T) {
 
 	unknownData := "Hello, world!"
 
-	formattedUnknownMsg, err := formater.formatTextMessage("NotDefined", unknownData)
+	formattedUnknownMsg, err := formater.formatTextMessage(core.MessageType(99), unknownData)
 	if err == nil {
 		t.Errorf("Expected error, but got nil")
 	}
@@ -133,7 +134,7 @@ func TestFormat_formatJSONMessage(t *testing.T) {
 		"body":   "Hello, world!",
 	}
 
-	formattedRequestMsg, err := formater.formatJSONMessage("Request", requestData)
+	formattedRequestMsg, err := formater.formatJSONMessage(core.Request, requestData)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -150,7 +151,7 @@ func TestFormat_formatJSONMessage(t *testing.T) {
 		"body":   "Hello, world!",
 	}
 
-	formattedResponseMsg, err := formater.formatJSONMessage("Response", responseData)
+	formattedResponseMsg, err := formater.formatJSONMessage(core.Response, responseData)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -163,7 +164,7 @@ func TestFormat_formatJSONMessage(t *testing.T) {
 	// Test unknown message type
 	unknownData := "Hello, world!"
 
-	formattedUnknownMsg, err := formater.formatJSONMessage("NotDefined", unknownData)
+	formattedUnknownMsg, err := formater.formatJSONMessage(core.MessageType(99), unknownData)
 	if err == nil {
 		t.Errorf("Expected error, but got nil")
 	}
@@ -183,11 +184,11 @@ func TestFormat_formatJSONMessage_BinaryTypes(t *testing.T) {
 
 	expectedMsg := "{\n  \"body\": \"Hello, world!\",\n  \"status\": \"200\"\n}"
 
-	formattedRequestBinary, err := formater.formatJSONMessage("RequestBinary", data)
+	formattedRequestBinary, err := formater.formatJSONMessage(core.RequestBinary, data)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedMsg, formattedRequestBinary)
 
-	formattedResponseBinary, err := formater.formatJSONMessage("ResponseBinary", data)
+	formattedResponseBinary, err := formater.formatJSONMessage(core.ResponseBinary, data)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedMsg, formattedResponseBinary)
 }
@@ -222,8 +223,8 @@ func TestFormat_parseJSON(t *testing.T) {
 func TestFormat_UnexpectedTextMessageType(t *testing.T) {
 	formater := NewFormat()
 
-	_, err := formater.formatTextMessage("Unknown", "test")
-	assert.ErrorContains(t, err, "unexpected message type")
+	_, err := formater.formatTextMessage(core.MessageType(99), "test")
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestFormat_UnexpectedJSONMessageType(t *testing.T) {
@@ -233,20 +234,20 @@ func TestFormat_UnexpectedJSONMessageType(t *testing.T) {
 		"test": "data",
 	}
 
-	_, err := formater.formatJSONMessage("Unknown", testData)
-	assert.ErrorContains(t, err, "unexpected message type")
+	_, err := formater.formatJSONMessage(core.MessageType(99), testData)
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestFormatMessage_UnexpectedType(t *testing.T) {
 	formater := NewFormat()
 
 	// Test with text data
-	_, err := formater.FormatMessage("Unknown", "test")
-	assert.ErrorContains(t, err, "unexpected message type")
+	_, err := formater.FormatMessage(core.MessageType(99), "test")
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 
 	// Test with JSON data
-	_, err = formater.FormatMessage("Unknown", `{"test": "data"}`)
-	assert.ErrorContains(t, err, "unexpected message type")
+	_, err = formater.FormatMessage(core.MessageType(99), `{"test": "data"}`)
+	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestJSONFormat_FormatRequest(t *testing.T) {

@@ -53,10 +53,10 @@ func (c *executionContext) PrintToFile(data string) error {
 // It returns a string containing the formatted message and an error if message formatting fails.
 func (c *executionContext) FormatMessage(msg Message, noColor bool) (string, error) {
 	if noColor {
-		return c.cli.formater.FormatForFile(msg.Type.String(), msg.Data)
+		return c.cli.formater.FormatForFile(msg.Type, msg.Data)
 	}
 
-	return c.cli.formater.FormatMessage(msg.Type.String(), msg.Data)
+	return c.cli.formater.FormatMessage(msg.Type, msg.Data)
 }
 
 // SendRequest sends a request message through the execution context's WebSocket connection.

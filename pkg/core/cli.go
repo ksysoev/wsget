@@ -46,8 +46,8 @@ type RunOptions struct {
 }
 
 type Formater interface {
-	FormatMessage(msgType string, msgData string) (string, error)
-	FormatForFile(msgType string, msgData string) (string, error)
+	FormatMessage(msgType MessageType, msgData string) (string, error)
+	FormatForFile(msgType MessageType, msgData string) (string, error)
 }
 
 type CommandFactory interface {
@@ -313,6 +313,7 @@ func (c *CLI) showCursor() {
 	_, _ = fmt.Fprint(c.output, ShowCursor)
 }
 
+// MessageType tells the direction of a message and whether its payload is binary.
 type MessageType uint8
 
 const (
@@ -322,19 +323,35 @@ const (
 	ResponseBinary
 )
 
+// messageTypeNames is the only place that gives message types their names:
+// String and ParseMessageType both read it.
+var messageTypeNames = map[MessageType]string{
+	Request:        "Request",
+	Response:       "Response",
+	RequestBinary:  "RequestBinary",
+	ResponseBinary: "ResponseBinary",
+}
+
+// String returns the name of the message type, as used by the print command.
+// It returns "Not defined" for a value that is not a defined message type.
 func (mt MessageType) String() string {
-	switch mt {
-	case Request:
-		return "Request"
-	case Response:
-		return "Response"
-	case RequestBinary:
-		return "RequestBinary"
-	case ResponseBinary:
-		return "ResponseBinary"
-	default:
-		return "Not defined"
+	if name, ok := messageTypeNames[mt]; ok {
+		return name
 	}
+
+	return "Not defined"
+}
+
+// ParseMessageType returns the message type with the given name, as String reports it.
+// It returns an error if no message type has that name.
+func ParseMessageType(name string) (MessageType, error) {
+	for msgType, typeName := range messageTypeNames {
+		if typeName == name {
+			return msgType, nil
+		}
+	}
+
+	return 0, fmt.Errorf("invalid message type: %s", name)
 }
 
 type Message struct {
