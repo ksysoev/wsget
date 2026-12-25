@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -97,6 +98,10 @@ func TestRunMacroDownloadCommand_EmptyConfigDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, info.IsDir())
 	assert.Equal(t, want.Mode().Perm(), info.Mode().Perm())
+
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	}
 
 	saved, err := os.ReadFile(filepath.Join(configDir, macroDir, name))
 	require.NoError(t, err)

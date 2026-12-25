@@ -29,8 +29,10 @@ const (
 	historyFilename       = "history"
 	historyCmdFilename    = "cmd_history"
 	historyBinaryFilename = "history_binary"
-	configDirMode         = 0o755
-	defaultConfigDir      = ".wsget"
+	// configDirMode is the mode of a config directory that is created: only its owner can enter it.
+	// A directory that already exists keeps its mode.
+	configDirMode    = 0o700
+	defaultConfigDir = ".wsget"
 )
 
 // createConnectRunner creates a runner function for the connect command.
