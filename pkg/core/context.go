@@ -103,7 +103,9 @@ func (c *executionContext) Ping() error {
 				return fmt.Errorf("ping interrupted: %w", ctxErr)
 			}
 
-			if errors.Is(err, context.DeadlineExceeded) {
+			// Only the ping's own limit is a missing pong; any other failure, a
+			// write that timed out included, is reported as it is.
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return fmt.Errorf("no pong received within %v: %w", limit, context.DeadlineExceeded)
 			}
 

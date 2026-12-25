@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -154,9 +155,11 @@ func (c *CLI) takeHeld() (Message, bool) {
 // Run runs the CLI with the provided options.
 // It first executes opts.Commands in order, then listens for key events and incoming
 // messages and executes the command each of them maps to, until ctx is cancelled.
-// Messages held while a ping was waiting are printed before any new event is taken.
-// It returns nil when ctx is cancelled, and an error if a command fails to be
-// created or executed.
+// Messages held while a ping was waiting are printed before any new event is taken,
+// and before Run returns the error of a failed command, so a failed ping loses none.
+// It returns nil when ctx is cancelled between commands, and an error if a command
+// fails to be created or executed; a command interrupted by the cancellation fails
+// with an error that wraps the context's error.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	defer func() {
 		close(c.done)
@@ -173,9 +176,36 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 
 	exCtx := newExecutionContext(ctx, c, opts.OutputFile)
 
+	err := c.run(ctx, exCtx, opts.Commands)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrInterrupted) {
+		c.flushHeld(exCtx)
+	}
+
+	return err
+}
+
+// flushHeld prints the messages still held after a command failed, oldest first.
+// It stops at the first message that fails to print: the run is already ending with
+// the error of the failed command.
+func (c *CLI) flushHeld(exCtx ExecutionContext) {
+	for {
+		msg, ok := c.takeHeld()
+		if !ok {
+			return
+		}
+
+		if err := c.printMessage(exCtx, msg); err != nil {
+			return
+		}
+	}
+}
+
+// run executes cmds in order and then serves key events and incoming messages until
+// ctx is cancelled. See Run for the contract.
+func (c *CLI) run(ctx context.Context, exCtx ExecutionContext, cmds []Executer) error {
 	// Pending commands are drained before any key event or message is taken, so a
 	// command that waits for a response receives it instead of the loop.
-	for _, cmd := range opts.Commands {
+	for _, cmd := range cmds {
 		if ctx.Err() != nil {
 			return nil
 		}

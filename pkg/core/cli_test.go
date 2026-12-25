@@ -5,13 +5,18 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/ksysoev/wsget/pkg/ws"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func newCLIWithBufferOutput(t *testing.T) (*CLI, *bytes.Buffer) {
@@ -840,4 +845,188 @@ func TestCLI_Run_PrintsMessagesHeldDuringPingAfterIt(t *testing.T) {
 
 	assert.ErrorIs(t, err, ErrInterrupted)
 	assert.Equal(t, []string{"pong", "first", "second", "third"}, order)
+}
+
+func TestCLI_Run_PrintsHeldMessagesWhenPingTimesOut(t *testing.T) {
+	wsConn := NewMockConnectionHandler(t)
+
+	var onMessageFunc func(context.Context, []byte, bool)
+
+	wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+		onMessageFunc = f
+	})
+
+	// The server keeps sending data but never answers the ping.
+	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(ctx context.Context) error {
+		onMessageFunc(ctx, []byte("first"), false)
+		onMessageFunc(ctx, []byte("second"), false)
+		<-ctx.Done()
+
+		return ctx.Err()
+	})
+
+	var printed []string
+
+	printCmd := func(name string) Executer {
+		return executerFunc(func(ExecutionContext) (Executer, error) {
+			printed = append(printed, name)
+
+			return nil, nil
+		})
+	}
+
+	factory := NewMockCommandFactory(t)
+	factory.EXPECT().Create("print Response first").Return(printCmd("first"), nil).Once()
+	factory.EXPECT().Create("print Response second").Return(printCmd("second"), nil).Once()
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+	cli.pingTimeout = 50 * time.Millisecond
+
+	ping := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+		return nil, exCtx.Ping()
+	})
+
+	err := cli.Run(t.Context(), RunOptions{Commands: []Executer{ping}})
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.ErrorContains(t, err, "no pong received within 50ms")
+	assert.Equal(t, []string{"first", "second"}, printed)
+}
+
+func TestCLI_Run_CancelledDuringPing(t *testing.T) {
+	wsConn := NewMockConnectionHandler(t)
+
+	var onMessageFunc func(context.Context, []byte, bool)
+
+	wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+		onMessageFunc = f
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(pingCtx context.Context) error {
+		onMessageFunc(pingCtx, []byte("held"), false)
+		cancel()
+		<-pingCtx.Done()
+
+		return nil
+	})
+
+	// No expectations: nothing is printed once the run is interrupted.
+	factory := NewMockCommandFactory(t)
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+	ping := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+		return nil, exCtx.Ping()
+	})
+
+	err := cli.Run(ctx, RunOptions{Commands: []Executer{ping}})
+
+	// The caller treats an error that wraps context.Canceled as a clean exit.
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// TestCLI_Run_PingWithPendingMessages_RealConnection runs a ping over a real
+// connection whose read loop is busy delivering messages the server sent first.
+func TestCLI_Run_PingWithPendingMessages_RealConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = c.CloseNow() }()
+
+		for _, msg := range []string{"first", "second"} {
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(msg)); err != nil {
+				return
+			}
+		}
+
+		// Reading is what answers the client's ping.
+		for {
+			if _, _, err := c.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	conn, err := ws.New("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+
+	editor := NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+
+	// No expectations: the waits take both messages, so the loop prints none.
+	cli := NewCLI(NewMockCommandFactory(t), conn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	connDone := make(chan struct{})
+
+	go func() {
+		defer close(connDone)
+
+		// How the connection ends after the test is done does not matter here.
+		_ = conn.Connect(ctx)
+	}()
+
+	select {
+	case <-conn.Ready():
+	case <-ctx.Done():
+		require.FailNow(t, "connection was not established")
+	}
+
+	var order []string
+
+	cmds := []Executer{
+		executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+			// Let the read loop block on delivering the first message.
+			time.Sleep(100 * time.Millisecond)
+
+			if err := exCtx.Ping(); err != nil {
+				return nil, err
+			}
+
+			order = append(order, "pong")
+
+			return nil, nil
+		}),
+		executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+			for range 2 {
+				msg, err := exCtx.WaitForResponse(time.Second)
+				if err != nil {
+					return nil, err
+				}
+
+				order = append(order, msg.Data)
+			}
+
+			return nil, ErrInterrupted
+		}),
+	}
+
+	err = cli.Run(ctx, RunOptions{Commands: cmds})
+
+	require.ErrorIs(t, err, ErrInterrupted)
+	assert.Equal(t, []string{"pong", "first", "second"}, order)
+
+	cancel()
+
+	select {
+	case <-connDone:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "connection did not stop")
+	}
 }
