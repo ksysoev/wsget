@@ -74,9 +74,11 @@ func LoadFromFile(fileName string) (*History, error) {
 	return h, nil
 }
 
-// Close writes the recent requests to the file and closes the file. It returns an error if the operation fails.
+// Close writes the recent requests to the file and closes the file.
+// The file is truncated first, so the saved requests replace its whole previous content.
+// It returns an error if the operation fails.
 func (h *History) Close() error {
-	fileHandler, err := os.OpenFile(h.fileName, os.O_WRONLY|os.O_CREATE, HistoryFileRigths)
+	fileHandler, err := os.OpenFile(h.fileName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, HistoryFileRigths)
 	if err != nil {
 		return fmt.Errorf("failed to open history file %q for writing: %w", h.fileName, err)
 	}

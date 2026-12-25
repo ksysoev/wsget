@@ -1,17 +1,21 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/ksysoev/wsget/pkg/core/command"
+	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -335,4 +339,41 @@ func TestRunConnectCmd_SuccessConnect(t *testing.T) {
 
 	err := runConnectCmd(ctx, args, []string{url})
 	assert.NoError(t, err)
+}
+
+func TestSaveHistory(t *testing.T) {
+	t.Run("Saved", func(t *testing.T) {
+		fileName := filepath.Join(t.TempDir(), "history")
+
+		h := history.NewHistory(fileName)
+		h.AddRequest("request1")
+
+		var stderr bytes.Buffer
+
+		saveHistory(&stderr, h)
+
+		assert.Empty(t, stderr.String())
+
+		content, err := os.ReadFile(fileName)
+		assert.NoError(t, err)
+		assert.Equal(t, "request1\n", string(content))
+	})
+
+	t.Run("FailedSave", func(t *testing.T) {
+		// A directory cannot be opened for writing, so the save fails for any user.
+		fileName := t.TempDir()
+
+		h := history.NewHistory(fileName)
+		h.AddRequest("request1")
+
+		var stderr bytes.Buffer
+
+		saveHistory(&stderr, h)
+
+		out := stderr.String()
+		assert.True(t, strings.HasPrefix(out, "Warning: "), "unexpected warning: %q", out)
+		assert.Contains(t, out, fileName)
+		assert.Equal(t, 1, strings.Count(out, "\n"), "expected exactly one warning line")
+		assert.True(t, strings.HasSuffix(out, "\n"))
+	})
 }
