@@ -174,15 +174,21 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return nil
 	})
 
-	err = eg.Wait()
-
-	if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrInterrupted) {
-		return nil
-	}
-
-	fmt.Println("Error:", err)
+	reportRunError(os.Stdout, eg.Wait())
 
 	return nil
+}
+
+// reportRunError prints the error a session ended with.
+// It takes stdout of type io.Writer, where the error line goes, and err of type error, the result of the session.
+// A session that ended without an error, or was cancelled or interrupted by the user, writes nothing.
+// Any other error writes one "Error: ..." line; it is not returned, so it does not change the exit code.
+func reportRunError(stdout io.Writer, err error) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrInterrupted) {
+		return
+	}
+
+	_, _ = fmt.Fprintln(stdout, "Error:", err)
 }
 
 // saveHistory saves a history by closing it and reports a failed save as a warning.
