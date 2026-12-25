@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -538,6 +540,86 @@ func TestRunConnectCmd_CancelledDuringSleep(t *testing.T) {
 			assert.True(t, <-wasStarted, "the script must reach the sleep before the session is cancelled")
 			assert.Less(t, elapsed, 5*time.Second, "sleep must stop on cancellation")
 			assert.NotContains(t, stdout, "Error:", "an interrupted sleep is not an error")
+		})
+	}
+}
+
+func TestRunConnectCmd_CancelledWhileIdle(t *testing.T) {
+	accepted := make(chan struct{})
+
+	var once sync.Once
+
+	// The server keeps the connection open and sends nothing, so the session stays idle.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = c.CloseNow() }()
+
+		once.Do(func() { close(accepted) })
+
+		_, _, _ = c.Read(r.Context())
+	}))
+	defer server.Close()
+
+	args := &flags{
+		waitResponse: -1,
+		noInput:      true,
+		configDir:    t.TempDir(),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	wasAccepted := make(chan bool, 1)
+
+	// The session is cancelled once it is connected and has had a moment to reach the run loop.
+	go func() {
+		select {
+		case <-accepted:
+			time.Sleep(100 * time.Millisecond)
+
+			wasAccepted <- true
+		case <-time.After(10 * time.Second):
+			wasAccepted <- false
+		}
+
+		cancel()
+	}()
+
+	var err error
+
+	stdout, _ := captureOutput(t, func() {
+		err = runConnectCmd(ctx, args, []string{"ws://" + server.Listener.Addr().String()})
+	})
+
+	assert.NoError(t, err)
+	assert.True(t, <-wasAccepted, "the session must connect before it is cancelled")
+	assert.NotContains(t, stdout, "Error:", "a session that ends without an error must not report one")
+}
+
+func TestReportRunError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "no error", err: nil, want: ""},
+		{name: "cancelled", err: context.Canceled, want: ""},
+		{name: "wrapped cancelled", err: fmt.Errorf("CLI run failed: %w", context.Canceled), want: ""},
+		{name: "interrupted", err: fmt.Errorf("CLI run failed: %w", core.ErrInterrupted), want: ""},
+		{name: "failure", err: errors.New("websocket connection failed"), want: "Error: websocket connection failed\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+
+			reportRunError(&stdout, tt.err)
+
+			assert.Equal(t, tt.want, stdout.String())
 		})
 	}
 }
