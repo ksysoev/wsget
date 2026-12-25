@@ -143,6 +143,10 @@ func (f *Factory) createRepeat(raw string, parts []string) (core.Executer, error
 		return nil, fmt.Errorf("invalid repeat times: %s", repeatParts[0])
 	}
 
+	if len(repeatParts) < PartsNumber {
+		return nil, fmt.Errorf("not enough arguments for repeat command: %s", raw)
+	}
+
 	subCommand, err := f.Create(repeatParts[1])
 	if err != nil {
 		return nil, err
