@@ -753,7 +753,7 @@ func TestSaveHistory(t *testing.T) {
 
 		content, err := os.ReadFile(fileName)
 		assert.NoError(t, err)
-		assert.Equal(t, "request1\n", string(content))
+		assert.Equal(t, "#wsget-history:v2\nrequest1\n", string(content))
 	})
 
 	t.Run("FailedSave", func(t *testing.T) {
