@@ -455,6 +455,114 @@ func TestHistory_readRequests(t *testing.T) {
 	}
 }
 
+// fakeFile is a history file whose writes and close can be made to fail.
+type fakeFile struct {
+	writeErr error
+	closeErr error
+	written  strings.Builder
+	closed   int
+}
+
+func (f *fakeFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+
+	return f.written.Write(p)
+}
+
+func (f *fakeFile) Close() error {
+	f.closed++
+
+	return f.closeErr
+}
+
+func TestHistory_saveRequests(t *testing.T) {
+	errWrite := errors.New("write failed")
+	errClose := errors.New("close failed")
+
+	// A request larger than the write buffer reaches the file while it is written, not on flush.
+	largeRequest := strings.Repeat("a", 2*bufio.NewWriter(io.Discard).Size())
+
+	tests := []struct {
+		writeErr    error
+		closeErr    error
+		name        string
+		wantMessage string
+		expected    string
+		requests    []string
+	}{
+		{
+			name:     "Success",
+			requests: []string{"one", "two\nthree"},
+			expected: "one\ntwo\\nthree\n",
+		},
+		{
+			name:        "WriteFails",
+			requests:    []string{largeRequest},
+			writeErr:    errWrite,
+			wantMessage: "failed to write to history file",
+		},
+		{
+			name:        "FlushFails",
+			requests:    []string{"one"},
+			writeErr:    errWrite,
+			wantMessage: "failed to flush history file",
+		},
+		{
+			name:        "CloseFails",
+			requests:    []string{"one"},
+			closeErr:    errClose,
+			wantMessage: "failed to close history file",
+			expected:    "one\n",
+		},
+		{
+			name:        "WriteAndCloseFail",
+			requests:    []string{largeRequest},
+			writeErr:    errWrite,
+			closeErr:    errClose,
+			wantMessage: "failed to write to history file",
+		},
+		{
+			name:        "FlushAndCloseFail",
+			requests:    []string{"one"},
+			writeErr:    errWrite,
+			closeErr:    errClose,
+			wantMessage: "failed to flush history file",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHistory("history")
+			h.requests = tt.requests
+
+			f := &fakeFile{writeErr: tt.writeErr, closeErr: tt.closeErr}
+
+			err := h.saveRequests(f)
+
+			assert.Equal(t, 1, f.closed, "the file must be closed exactly once")
+			assert.Equal(t, tt.expected, f.written.String())
+
+			if tt.writeErr == nil && tt.closeErr == nil {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorContains(t, err, tt.wantMessage)
+
+			if tt.writeErr != nil {
+				assert.ErrorIs(t, err, tt.writeErr)
+			}
+
+			if tt.closeErr != nil {
+				assert.ErrorIs(t, err, tt.closeErr)
+			}
+		})
+	}
+}
+
 func TestLoadFromFile_Directory(t *testing.T) {
 	// Depending on the platform a directory fails on open (Linux) or on the first read (macOS);
 	// either way no history may be returned.
