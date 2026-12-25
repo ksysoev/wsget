@@ -345,7 +345,7 @@ func TestHistory_LoadHistory(t *testing.T) {
 			name:     "SingleEntryWithoutTrailingNewline",
 			fileName: tmDir + "/single_entry_no_newline.txt",
 			setup: func(fileName string) error {
-				return os.WriteFile(fileName, []byte("entry1"), HistoryFileRigths)
+				return os.WriteFile(fileName, []byte("entry1"), 0o600)
 			},
 			expectedError: false,
 			expectedCount: 1,
@@ -354,7 +354,7 @@ func TestHistory_LoadHistory(t *testing.T) {
 			name:     "LastEntryWithoutTrailingNewline",
 			fileName: tmDir + "/last_entry_no_newline.txt",
 			setup: func(fileName string) error {
-				return os.WriteFile(fileName, []byte("entry1\nentry2\nentry3"), HistoryFileRigths)
+				return os.WriteFile(fileName, []byte("entry1\nentry2\nentry3"), 0o600)
 			},
 			expectedError: false,
 			expectedCount: 3,
@@ -381,7 +381,7 @@ func TestHistory_LoadHistory(t *testing.T) {
 func TestHistory_LoadHistory_LastLineWithoutNewlineSurvivesSave(t *testing.T) {
 	fileName := filepath.Join(t.TempDir(), "history")
 
-	err := os.WriteFile(fileName, []byte("first\nsecond\\nline\nlast"), HistoryFileRigths)
+	err := os.WriteFile(fileName, []byte("first\nsecond\\nline\nlast"), 0o600)
 	assert.NoError(t, err)
 
 	loaded, err := LoadFromFile(fileName)
