@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -205,6 +207,81 @@ func TestDownload_StallingServer(t *testing.T) {
 			}
 
 			assert.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestDownload_SizeLimit(t *testing.T) {
+	const (
+		validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+		tooLargeErr = "fail to download macro: file is larger than 1048576 bytes"
+	)
+
+	// padded returns a valid macro file of exactly size bytes: the config followed by a YAML comment.
+	padded := func(size int) string {
+		return validConfig + "#" + strings.Repeat("a", size-len(validConfig)-1)
+	}
+
+	tests := []struct {
+		name        string
+		body        string
+		expectedErr string
+		chunked     bool
+		endless     bool
+	}{
+		{name: "file of exactly the limit", body: padded(maxDownloadSize)},
+		{name: "file of exactly the limit, no content length", body: padded(maxDownloadSize), chunked: true},
+		{name: "file one byte over the limit", body: padded(maxDownloadSize + 1), expectedErr: tooLargeErr},
+		{
+			name:        "file one byte over the limit, no content length",
+			body:        padded(maxDownloadSize + 1),
+			chunked:     true,
+			expectedErr: tooLargeErr,
+		},
+		{name: "endless file", body: padded(64 << 10), endless: true, expectedErr: tooLargeErr},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !tt.chunked && !tt.endless {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tt.body)))
+				}
+
+				for {
+					if _, err := io.WriteString(w, tt.body); err != nil || !tt.endless {
+						return
+					}
+
+					if r.Context().Err() != nil {
+						return
+					}
+				}
+			}))
+			t.Cleanup(httpServ.Close)
+
+			path := filepath.Join(t.TempDir(), "macro.yaml")
+			done := make(chan error, 1)
+
+			go func() { done <- download(context.Background(), path, httpServ.URL, time.Minute) }()
+
+			var err error
+
+			select {
+			case err = <-done:
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "download did not stop at the size limit")
+			}
+
+			if tt.expectedErr != "" {
+				require.EqualError(t, err, tt.expectedErr)
+				assert.NoFileExists(t, path)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.FileExists(t, path)
 		})
 	}
 }
