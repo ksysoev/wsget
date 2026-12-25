@@ -2,10 +2,13 @@ package history
 
 import (
 	"bufio"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -338,6 +341,24 @@ func TestHistory_LoadHistory(t *testing.T) {
 			expectedError: false,
 			expectedCount: 3,
 		},
+		{
+			name:     "SingleEntryWithoutTrailingNewline",
+			fileName: tmDir + "/single_entry_no_newline.txt",
+			setup: func(fileName string) error {
+				return os.WriteFile(fileName, []byte("entry1"), 0o600)
+			},
+			expectedError: false,
+			expectedCount: 1,
+		},
+		{
+			name:     "LastEntryWithoutTrailingNewline",
+			fileName: tmDir + "/last_entry_no_newline.txt",
+			setup: func(fileName string) error {
+				return os.WriteFile(fileName, []byte("entry1\nentry2\nentry3"), 0o600)
+			},
+			expectedError: false,
+			expectedCount: 3,
+		},
 	}
 
 	for _, tt := range tests {
@@ -355,6 +376,92 @@ func TestHistory_LoadHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHistory_LoadHistory_LastLineWithoutNewlineSurvivesSave(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	err := os.WriteFile(fileName, []byte("first\nsecond\\nline\nlast"), 0o600)
+	assert.NoError(t, err)
+
+	loaded, err := LoadFromFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"first", "second\nline", "last"}, loaded.requests)
+
+	assert.NoError(t, loaded.Close())
+
+	content, err := os.ReadFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, "first\nsecond\\nline\nlast\n", string(content))
+}
+
+func TestHistory_readRequests(t *testing.T) {
+	errRead := errors.New("read failed")
+
+	tests := []struct {
+		reader   io.Reader
+		wantErr  error
+		name     string
+		expected []string
+	}{
+		{
+			name:     "Empty",
+			reader:   strings.NewReader(""),
+			expected: []string{},
+		},
+		{
+			name:     "TrailingNewline",
+			reader:   strings.NewReader("one\ntwo\n"),
+			expected: []string{"one", "two"},
+		},
+		{
+			name:     "NoTrailingNewline",
+			reader:   strings.NewReader("one\ntwo"),
+			expected: []string{"one", "two"},
+		},
+		{
+			name:     "WhitespaceOnlyLastLine",
+			reader:   strings.NewReader("one\n  \t"),
+			expected: []string{"one"},
+		},
+		{
+			name:     "EscapedNewlineInLastLine",
+			reader:   strings.NewReader("one\ntwo\\nthree"),
+			expected: []string{"one", "two\nthree"},
+		},
+		{
+			name:     "ReadErrorAfterData",
+			reader:   io.MultiReader(strings.NewReader("one\ntw"), iotest.ErrReader(errRead)),
+			wantErr:  errRead,
+			expected: []string{"one"},
+		},
+		{
+			name:     "ReadErrorAtStart",
+			reader:   iotest.ErrReader(errRead),
+			wantErr:  errRead,
+			expected: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHistory("")
+
+			err := h.readRequests(tt.reader)
+
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.expected, h.requests)
+		})
+	}
+}
+
+func TestLoadFromFile_Directory(t *testing.T) {
+	// Depending on the platform a directory fails on open (Linux) or on the first read (macOS);
+	// either way no history may be returned.
+	history, err := LoadFromFile(t.TempDir())
+
+	assert.Error(t, err)
+	assert.Nil(t, history)
 }
 
 func TestPrevRequest(t *testing.T) {

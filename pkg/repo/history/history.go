@@ -2,7 +2,9 @@ package history
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -39,32 +41,20 @@ func NewHistory(fileName string) *History {
 // It opens the file with the given filename and reads its contents.
 // Each line in the file represents a request and is added to a History instance.
 // Newlines represented by "\n" within a request are preserved.
-// Returns a pointer to a History instance or an error if the file cannot be opened.
+// A last line without a trailing newline is loaded like any other line.
+// Returns a pointer to a History instance or an error if the file cannot be opened, read or closed.
 func LoadFromFile(fileName string) (*History, error) {
 	fileHandler, err := os.OpenFile(fileName, os.O_RDONLY|os.O_CREATE, HistoryFileRigths)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open history file: %w", err)
 	}
 
-	reader := bufio.NewReader(fileHandler)
-
 	h := NewHistory(fileName)
 
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			break
-		}
+	if err := h.readRequests(fileHandler); err != nil {
+		_ = fileHandler.Close()
 
-		line = strings.TrimSpace(line)
-
-		if line == "" {
-			continue
-		}
-
-		line = strings.ReplaceAll(line, "\\n", "\n")
-
-		h.AddRequest(line)
+		return nil, fmt.Errorf("failed to read history file %q: %w", fileName, err)
 	}
 
 	if err := fileHandler.Close(); err != nil {
@@ -72,6 +62,31 @@ func LoadFromFile(fileName string) (*History, error) {
 	}
 
 	return h, nil
+}
+
+// readRequests reads requests from r, one per line, and adds them to the history.
+// The last line is added even when it has no trailing newline.
+// It returns an error if reading fails before the end of the input is reached;
+// the text read together with that error is not added, as it may be incomplete.
+func (h *History) readRequests(r io.Reader) error {
+	reader := bufio.NewReader(r)
+
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+
+		line = strings.TrimSpace(line)
+
+		if line != "" {
+			h.AddRequest(strings.ReplaceAll(line, "\\n", "\n"))
+		}
+
+		if err != nil {
+			return nil
+		}
+	}
 }
 
 // Close writes the recent requests to the file and closes the file.
