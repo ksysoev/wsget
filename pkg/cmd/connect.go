@@ -152,9 +152,14 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		})
 	}
 
+	// connErr is written by the connection goroutine and read only after eg.Wait returns.
+	var connErr error
+
 	eg.Go(func() error {
 		if err := wsConn.Connect(ctx); err != nil {
-			return fmt.Errorf("websocket connection failed: %w", err)
+			connErr = fmt.Errorf("websocket connection failed: %w", err)
+
+			return connErr
 		}
 
 		return nil
@@ -174,21 +179,41 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return nil
 	})
 
-	reportRunError(os.Stdout, eg.Wait())
+	reportRunError(os.Stderr, sessionError(eg.Wait(), connErr))
 
 	return nil
 }
 
-// reportRunError prints the error a session ended with.
-// It takes stdout of type io.Writer, where the error line goes, and err of type error, the result of the session.
+// sessionError picks the error that explains why a session ended.
+// It takes runErr of type error, the first error of the session's goroutines, and connErr of type error,
+// the error the connection ended with.
+// It returns connErr if the server closed the connection normally, and runErr otherwise. A command that was
+// writing when the server closed can fail first, and its error would hide the normal close behind it.
+func sessionError(runErr, connErr error) error {
+	if errors.Is(connErr, ws.ErrNormalClosure) {
+		return connErr
+	}
+
+	return runErr
+}
+
+// reportRunError reports how a session ended.
+// It takes stderr of type io.Writer, where the report goes, and err of type error, the result of the session.
 // A session that ended without an error, or was cancelled or interrupted by the user, writes nothing.
-// Any other error writes one "Error: ..." line; it is not returned, so it does not change the exit code.
-func reportRunError(stdout io.Writer, err error) {
+// A normal close by the server writes one neutral notice. Any other error writes one "Error: ..." line.
+// The error is not returned, so it does not change the exit code.
+func reportRunError(stderr io.Writer, err error) {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrInterrupted) {
 		return
 	}
 
-	_, _ = fmt.Fprintln(stdout, "Error:", err)
+	if errors.Is(err, ws.ErrNormalClosure) {
+		_, _ = fmt.Fprintln(stderr, "Connection closed by the server")
+
+		return
+	}
+
+	_, _ = fmt.Fprintln(stderr, "Error:", err)
 }
 
 // saveHistory saves a history by closing it and reports a failed save as a warning.

@@ -20,7 +20,12 @@ const (
 	DefaultMaxMessageSize = 1024 * 1024
 )
 
+// ErrConnectionClosed is returned when the connection is closed, whatever the reason.
 var ErrConnectionClosed = errors.New("connection closed")
+
+// ErrNormalClosure is returned when the peer closes the connection with a normal closure (status 1000).
+// It wraps ErrConnectionClosed, so errors.Is matches both.
+var ErrNormalClosure = fmt.Errorf("%w: normal closure", ErrConnectionClosed)
 
 type reader interface {
 	Read(p []byte) (n int, err error)
@@ -214,7 +219,9 @@ func (c *Connection) handleMessage(ctx context.Context, msgType websocket.Messag
 
 // handleError processes an error arising from a WebSocket connection.
 // It takes an err parameter of type error and returns an error value.
-// The method returns nil if the error is context.Canceled, io.EOF, net.ErrClosed or a websocket.StatusNormalClosure.
+// The method returns nil if the error is nil or context.Canceled.
+// It returns ErrConnectionClosed if the error is io.EOF, net.ErrClosed or syscall.EPIPE, and ErrNormalClosure,
+// which wraps ErrConnectionClosed, if it is a websocket.CloseError with websocket.StatusNormalClosure.
 // It returns a formatted error message if the error is a websocket.CloseError with any other close code.
 func handleError(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
@@ -228,7 +235,7 @@ func handleError(err error) error {
 	var ce websocket.CloseError
 	if errors.As(err, &ce) {
 		if ce.Code == websocket.StatusNormalClosure {
-			return ErrConnectionClosed
+			return ErrNormalClosure
 		}
 
 		return fmt.Errorf("connection closed: %s %s", ce.Code, ce.Reason)

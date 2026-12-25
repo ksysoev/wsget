@@ -72,6 +72,8 @@ wsget wss://example.com -i script.yaml
 ```
 wsget wss://example.com --no-input | tee messages.log
 ```
+Only messages go to stdout. When the server closes the connection normally, wsget writes `Connection closed by the server` to stderr; errors are written to stderr as `Error: ...`.
+
 In CI, where stdin is not a terminal, `--no-input` can be left out. In an interactive shell it is needed: piping only stdout keeps the keyboard on, so the request editor still starts.
 
 **Force headless mode explicitly** (overrides the auto-detection):
