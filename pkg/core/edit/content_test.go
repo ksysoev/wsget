@@ -663,6 +663,62 @@ func TestContent_MoveToPrevWord(t *testing.T) {
 			},
 			expectedPos: 0,
 		},
+		{
+			name: "one-character word at the end",
+			content: &Content{
+				text: []rune("one 5"),
+				pos:  5,
+			},
+			expectedPos: 4,
+		},
+		{
+			name: "cursor right after the first character of a word",
+			content: &Content{
+				text: []rune("one two"),
+				pos:  5,
+			},
+			expectedPos: 4,
+		},
+		{
+			name: "cursor at the beginning of a word after a one-character word",
+			content: &Content{
+				text: []rune("one 5 two"),
+				pos:  6,
+			},
+			expectedPos: 4,
+		},
+		{
+			name: "cursor at the beginning of a one-character word",
+			content: &Content{
+				text: []rune("one 5"),
+				pos:  4,
+			},
+			expectedPos: 0,
+		},
+		{
+			name: "one-character word at the beginning of the content",
+			content: &Content{
+				text: []rune("5"),
+				pos:  1,
+			},
+			expectedPos: 0,
+		},
+		{
+			name: "cursor right after the first character of the content",
+			content: &Content{
+				text: []rune("one"),
+				pos:  1,
+			},
+			expectedPos: 0,
+		},
+		{
+			name: "cursor after a one-character word and punctuation",
+			content: &Content{
+				text: []rune(`{"id": 5}`),
+				pos:  9,
+			},
+			expectedPos: 7,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1050,6 +1106,62 @@ func TestContent_DeleteToPrevWord(t *testing.T) {
 			expectedOutput: "\b \b\b \b\b \b\b \b\b \b",
 			expectedText:   "hello---",
 			expectedPos:    8,
+		},
+		{
+			name:           "Delete one-character word at the end",
+			inputText:      "one 5",
+			inputPos:       5,
+			expectedOutput: "\b \b",
+			expectedText:   "one ",
+			expectedPos:    4,
+		},
+		{
+			name:           "Delete one-character word after punctuation",
+			inputText:      `{"id": 5`,
+			inputPos:       8,
+			expectedOutput: "\b \b",
+			expectedText:   `{"id": `,
+			expectedPos:    7,
+		},
+		{
+			name:           "Delete the first character of a word",
+			inputText:      "one two",
+			inputPos:       5,
+			expectedOutput: "\x1b[2K\rone wo\rone ",
+			expectedText:   "one wo",
+			expectedPos:    4,
+		},
+		{
+			name:           "Delete one-character word when cursor is at the beginning of the next word",
+			inputText:      "one 5 two",
+			inputPos:       6,
+			expectedOutput: "\x1b[2K\rone 5two\rone 5\x1b[2K\rone two\rone ",
+			expectedText:   "one two",
+			expectedPos:    4,
+		},
+		{
+			name:           "Delete to previous word when cursor is at the beginning of a one-character word",
+			inputText:      "one 5",
+			inputPos:       4,
+			expectedOutput: "\x1b[2K\rone5\rone\x1b[2K\ron5\ron\x1b[2K\ro5\ro\x1b[2K\r5\r",
+			expectedText:   "5",
+			expectedPos:    0,
+		},
+		{
+			name:           "Delete one-character word at the beginning of the content",
+			inputText:      "5",
+			inputPos:       1,
+			expectedOutput: "\b \b",
+			expectedText:   "",
+			expectedPos:    0,
+		},
+		{
+			name:           "Delete the first character of the content",
+			inputText:      "one",
+			inputPos:       1,
+			expectedOutput: "\x1b[2K\rne\r",
+			expectedText:   "ne",
+			expectedPos:    0,
 		},
 	}
 
