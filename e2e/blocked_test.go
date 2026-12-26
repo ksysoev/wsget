@@ -269,6 +269,30 @@ func TestBlockedOutput_SignalAfterServerClosed(t *testing.T) {
 	assertDropped(t, p, interrupted)
 }
 
+func TestBlockedOutput_SignalEndsSessionWithStderrInSamePipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	defer func() { _ = r.Close() }()
+
+	srv := startServer(t, sendFlood)
+	p := newProcess(t, t.TempDir(), srv.url, "--no-input")
+	p.cmd.Stdout = w
+	p.cmd.Stderr = w
+
+	require.NoError(t, p.cmd.Start())
+	require.NoError(t, w.Close())
+	p.watch(t, p.cmd.Wait)
+	waitForStart(t, r, "<-\n")
+
+	interrupted := time.Now()
+
+	p.signal(t, syscall.SIGTERM)
+
+	assert.Equal(t, 0, p.wait(t).exitCode)
+	assert.Less(t, time.Since(interrupted), blockedExitTime)
+}
+
 func TestBlockedOutput_ReaderTakesRestInTime(t *testing.T) {
 	t.Run("stdout", func(t *testing.T) {
 		srv := startServer(t, sendFlood)

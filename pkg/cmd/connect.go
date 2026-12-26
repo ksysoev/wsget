@@ -316,7 +316,10 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	reportRunError(os.Stderr, err)
 
 	if limit.Dropped() {
-		_, _ = fmt.Fprintln(os.Stderr, "Warning: not all output was written, because its reader did not take it in time")
+		// Limited too: stderr can be the same pipe as stdout.
+		limit.Finish()
+
+		_, _ = fmt.Fprintln(limit.Writer(os.Stderr), "Warning: not all output was written, because its reader did not take it in time")
 	}
 
 	return sessionResult(err)

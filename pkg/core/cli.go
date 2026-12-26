@@ -233,7 +233,7 @@ func (c *CLI) takeHeld() (Message, bool) {
 // the error of a failed command, or the context's error when ctx is cancelled before the last
 // of them ran. A completed exit command, or a command interrupted by Ctrl+C, is returned as ErrExit and
 // does not match it. If a held message fails to print after an exit command, that error is returned instead.
-// Ctrl+C starts opts.OutputLimit until the key is taken by something that goes on, such as the fuzzy search.
+// Ctrl+C starts opts.OutputLimit. A later key stops it if the session goes on, as after closing the fuzzy search.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	c.keys.setLimit(opts.OutputLimit)
 
@@ -258,9 +258,6 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	exCtx := newExecutionContext(ctx, c, opts.OutputFile)
 
 	err := c.run(ctx, exCtx, opts.Commands)
-
-	// Without a cancelled context, it is a key that has interrupted the run.
-	c.keys.end(ctx.Err() == nil && errors.Is(err, ErrInterrupted))
 
 	flushErr := c.flushHeld(exCtx)
 

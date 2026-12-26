@@ -215,7 +215,7 @@ type Writer struct {
 	out   io.Writer
 	limit *Limit
 	mu    sync.Mutex
-	// stuck is set when output was dropped: the write may still be blocked, and nothing may follow a gap.
+	// stuck is set when a write in progress was given up: it may still be blocked, and nothing may follow a part of it.
 	stuck bool
 }
 
@@ -241,7 +241,10 @@ func (w *Writer) Write(p []byte) (int, error) {
 
 	select {
 	case <-expired:
-		return 0, w.drop()
+		// Nothing was tried, so the writer is not stuck and can still be used after Finish.
+		w.limit.drop()
+
+		return 0, ErrDropped
 	default:
 	}
 
@@ -280,7 +283,7 @@ func (w *Writer) Fd() uintptr {
 	return noFd
 }
 
-// isStuck reports whether output was dropped by this writer.
+// isStuck reports whether a write of this writer was given up.
 func (w *Writer) isStuck() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

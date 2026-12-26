@@ -231,11 +231,9 @@ func TestLimit_Finish(t *testing.T) {
 		_, err = screen.Write([]byte("message"))
 		require.ErrorIs(t, err, ErrDropped, "the time is used up")
 
-		other := limit.Writer(&terminal)
-
 		limit.Finish()
 
-		_, err = other.Write([]byte("cursor"))
+		_, err = screen.Write([]byte("cursor"))
 		require.NoError(t, err)
 		assert.Equal(t, "cursor", terminal.String())
 

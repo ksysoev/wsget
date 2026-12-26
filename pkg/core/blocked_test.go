@@ -160,6 +160,7 @@ func TestCLI_Run_CtrlCRestoresCursorWhenFileIsBlocked(t *testing.T) {
 
 		screen := &blockingOutput{free: 10}
 		s := newBlockedSession(t, screen)
+		s.cli.held = []Message{{Type: Response, Data: "hello"}}
 		file := s.limit.Writer(&blockingOutput{release: release})
 
 		time.AfterFunc(time.Minute, func() { s.cli.OnKeyEvent(ctrlC) })
@@ -173,6 +174,44 @@ func TestCLI_Run_CtrlCRestoresCursorWhenFileIsBlocked(t *testing.T) {
 
 		assert.Equal(t, HideCursor+WelcomMessage+"\nhello"+ShowCursor, screen.written)
 	})
+}
+
+func TestCLI_Run_TakenCtrlCLimitsLastWrites(t *testing.T) {
+	for _, connectionEnded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("connection ended: %t", connectionEnded), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				defer close(release)
+
+				s := newBlockedSession(t, &blockingOutput{release: release})
+				s.cli.held = []Message{{Type: Response, Data: "hello"}}
+
+				ctx, end := context.WithCancelCause(s.ctx)
+				defer end(nil)
+
+				// Like an editor, it takes Ctrl+C and clears its text after that.
+				editor := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+					s.cli.OnKeyEvent(ctrlC)
+					assert.Equal(t, ctrlC, <-s.cli.inputStream)
+					synctest.Wait()
+
+					if connectionEnded {
+						end(ErrConnectionEnded)
+					} else {
+						_ = exCtx.Print("clear")
+					}
+
+					return nil, ErrInterrupted
+				})
+
+				begun := time.Now()
+				err := s.cli.Run(ctx, RunOptions{Commands: []Executer{editor}, OutputLimit: s.limit})
+
+				require.ErrorIs(t, err, ErrInterrupted)
+				assert.Equal(t, output.DrainTime, time.Since(begun))
+			})
+		})
+	}
 }
 
 // limitRecorder is an OutputLimit that keeps the names of the calls.
@@ -199,15 +238,13 @@ func TestCLI_Run_LimitFollowsCtrlC(t *testing.T) {
 		endErr error
 		name   string
 		keys   []KeyEvent
-		// calls are those before the end of the run, and end those at its end.
+		// calls are those before the end of the run.
 		calls []string
-		end   []string
 	}{
-		{name: "no key", endErr: ErrExit, end: []string{"finish"}},
-		{name: "taken and session goes on", keys: []KeyEvent{ctrlC, enter}, endErr: ErrInterrupted, calls: []string{"start", "stop"}, end: []string{"finish"}},
-		{name: "taken and ends the run", keys: []KeyEvent{ctrlC}, endErr: ErrInterrupted, calls: []string{"start", "stop"}, end: []string{"start", "finish"}},
-		{name: "taken before the run fails", keys: []KeyEvent{ctrlC}, endErr: io.ErrUnexpectedEOF, calls: []string{"start", "stop"}, end: []string{"finish"}},
-		{name: "another key ends the run", keys: []KeyEvent{enter}, endErr: ErrInterrupted, end: []string{"finish"}},
+		{name: "no key", endErr: ErrExit},
+		{name: "Ctrl+C ends the run", keys: []KeyEvent{ctrlC}, endErr: ErrInterrupted, calls: []string{"start"}},
+		{name: "session goes on", keys: []KeyEvent{ctrlC, enter}, endErr: ErrInterrupted, calls: []string{"start", "stop"}},
+		{name: "Ctrl+C again", keys: []KeyEvent{ctrlC, enter, ctrlC}, endErr: ErrInterrupted, calls: []string{"start", "stop", "start"}},
 	}
 
 	for _, tt := range tests {
@@ -232,7 +269,7 @@ func TestCLI_Run_LimitFollowsCtrlC(t *testing.T) {
 				err := cli.Run(t.Context(), RunOptions{Commands: []Executer{take}, OutputLimit: limit})
 
 				require.ErrorIs(t, err, tt.endErr)
-				assert.Equal(t, append(tt.calls, tt.end...), limit.calls)
+				assert.Equal(t, append(tt.calls, "finish"), limit.calls)
 			})
 		})
 	}
