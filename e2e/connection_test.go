@@ -59,6 +59,41 @@ func TestHeaders_ReachServer(t *testing.T) {
 	}
 }
 
+func TestConnect_KeepsURLSecretsOutOfErrors(t *testing.T) {
+	// Nothing listens on this address, so it refuses connections.
+	const refused = "127.0.0.1:1"
+
+	tests := []struct {
+		name   string
+		url    string
+		reason string
+	}{
+		{
+			name:   "refused connection",
+			url:    "ws://alice:PASSWORD@" + refused + "/feed?token=SECRET",
+			reason: `Get "http://` + refused + `/feed": dial tcp ` + refused + `: `,
+		},
+		{
+			name:   "malformed address",
+			url:    "ws://alice:PASS/WORD@" + refused + "/feed?token=SECRET",
+			reason: "invalid URL",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := runWsget(t, tt.url, "-r", "x")
+
+			assert.Equal(t, 1, res.exitCode, res.output())
+			assert.Contains(t, res.stderr, tt.reason)
+
+			for _, secret := range []string{"alice", "PASS", "WORD", "SECRET"} {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+		})
+	}
+}
+
 func TestVerbose_PrintsHandshake(t *testing.T) {
 	srv := startServer(t, push(text("hello")))
 
