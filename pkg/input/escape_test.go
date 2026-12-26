@@ -38,6 +38,18 @@ func TestSequenceJoiner(t *testing.T) {
 			in:   []core.KeyEvent{alt('['), char('1'), char(';'), char('5'), char('D'), char('x')},
 			want: []core.KeyEvent{alt('['), char('x')},
 		},
+		{name: "character after Esc", in: []core.KeyEvent{esc, char(':')}, want: []core.KeyEvent{esc, char(':')}},
+		{
+			name: "character after an unknown key",
+			in:   []core.KeyEvent{alt('['), char('a')},
+			want: []core.KeyEvent{alt('['), char('a')},
+		},
+		{
+			name: "digit after an unknown key",
+			in:   []core.KeyEvent{alt('['), char('5'), char('a')},
+			want: []core.KeyEvent{alt('['), char('5'), char('a')},
+		},
+		{name: "unknown key in parts", in: []core.KeyEvent{alt('O'), char('P')}, want: []core.KeyEvent{alt('O')}},
 		{name: "digit that the library dropped", in: []core.KeyEvent{alt('['), char('~')}, want: []core.KeyEvent{alt('[')}},
 		{name: "key after Esc", in: []core.KeyEvent{esc, key(core.KeyCtrlC)}, want: []core.KeyEvent{esc, key(core.KeyCtrlC)}},
 		{name: "Esc twice", in: []core.KeyEvent{esc, esc}, want: []core.KeyEvent{esc}, wantHeld: []core.KeyEvent{esc}},

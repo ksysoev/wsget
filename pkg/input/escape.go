@@ -1,12 +1,19 @@
 package input
 
-import "github.com/ksysoev/wsget/pkg/core"
+import (
+	"strings"
+
+	"github.com/ksysoev/wsget/pkg/core"
+)
 
 // The characters after Esc that start the sequence of a special key, such as "ESC [ A" and "ESC O A" for Up.
 const (
 	csiStart = '['
 	ss3Start = 'O'
 )
+
+// altKeys are the characters that the editors know together with Alt, which a terminal sends as Esc before them.
+const altKeys = "bdf"
 
 // sequenceKeys are the special keys by what a terminal sends for them after Esc.
 var sequenceKeys = map[string]core.Key{
@@ -41,15 +48,14 @@ func (j *sequenceJoiner) next(event core.KeyEvent) []core.KeyEvent {
 		return nil
 	}
 
-	// Only characters continue a sequence.
-	if event.Key != 0 || event.Rune == 0 {
+	sequence := append(j.sequence(), event.Rune)
+
+	switch {
+	case event.Key != 0 || !continuesSequence(sequence):
 		return append(j.flush(), j.next(event)...)
-	}
+	case isPartial(sequence):
+		j.held = append(j.held, event)
 
-	j.held = append(j.held, event)
-
-	sequence := j.sequence()
-	if isPartial(sequence) {
 		return nil
 	}
 
@@ -94,6 +100,19 @@ func startsSequence(event core.KeyEvent) bool {
 	return event.Key == core.KeyEsc && (event.Rune == 0 || event.Rune == csiStart || event.Rune == ss3Start)
 }
 
+// continuesSequence tells whether the last of sequence, the characters after Esc, belongs to the same key as the ones
+// before it. Any other character was typed after the key: the library also reports a whole unknown sequence
+// as Esc with its first character, and nothing follows that one.
+func continuesSequence(sequence []rune) bool {
+	last := sequence[len(sequence)-1]
+
+	if len(sequence) == 1 {
+		return isPartial(sequence) || strings.ContainsRune(altKeys, last)
+	}
+
+	return isPartial(sequence) || last == '~' || last >= 'A' && last <= 'Z'
+}
+
 // isPartial tells whether sequence, the characters after Esc, needs more of them to be a key.
 func isPartial(sequence []rune) bool {
 	last := sequence[len(sequence)-1]
@@ -102,6 +121,6 @@ func isPartial(sequence []rune) bool {
 		return last == csiStart || last == ss3Start
 	}
 
-	// Digits, and the punctuation next to them in ASCII, are the parameters of a key. Anything else ends it.
+	// Digits, and the punctuation next to them in ASCII, are the parameters of a key.
 	return sequence[0] == csiStart && last >= '0' && last <= '?'
 }
