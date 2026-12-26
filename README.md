@@ -56,12 +56,25 @@ wsget automatically detects when it is running without a terminal (e.g. GitHub A
 ```
 wsget wss://example.com -r '{"hello":"world"}' -w 5
 ```
+The first message received from the server counts as the response, whatever it is. If the server sends a message of its own before it replies (a greeting or a push right after the handshake), wsget prints that message and exits, and the reply to the request is never shown. This holds even when the server sent the message before the request went out. For such a server, use a script that takes the greeting first (see below).
 
 **Run a YAML script** (make sure the script ends with `exit`):
 ```yaml
 # script.yaml
 - send {"my":"payload"}
 - wait 10
+- exit
+```
+```
+wsget wss://example.com -i script.yaml
+```
+
+**Send a request to a server that sends a greeting first** — wait for the greeting, send the request, wait for the reply, then exit. Both messages are printed:
+```yaml
+# script.yaml
+- wait 5
+- send {"my":"payload"}
+- wait 5
 - exit
 ```
 ```
@@ -209,7 +222,7 @@ macro:
 
 - `edit {"ping": 1}` opens request editor with provided text
 - `send {"ping": 1}` sends requests to WebSocket connection
-- `wait 5` waits for responses or provided time out, whatever comes first. If the timeout is reached then an error will be returned. if `0` is provided command will wait response without a time limit
+- `wait 5` waits for responses or provided time out, whatever comes first. If the timeout is reached then an error will be returned. if `0` is provided command will wait response without a time limit. It takes the next incoming message, whenever it arrived: a message the server sent before the preceding `send` (for example a greeting) counts as the response
 - `exit` interrupts the program execution
 - `repeat 5 send {"ping": 1}` repeat provided command or macro defined number of times
 - `sleep 1` sleeps for the provided number of seconds
