@@ -35,6 +35,28 @@ func Fprintf(w io.Writer, format string, args ...any) error {
 	return err
 }
 
+// writer passes text on to out, with the control characters escaped if out is a terminal.
+type writer struct {
+	out io.Writer
+}
+
+// NewWriter returns a writer for code that prints to w by itself, such as a library. Everything written to it goes to
+// w as Fprintf would write it: if w is a terminal, the control characters are escaped as EscapeControls describes.
+// Every write is escaped on its own, so a character or a line ending must not be split between two writes.
+func NewWriter(w io.Writer) io.Writer {
+	return writer{out: w}
+}
+
+// Write writes p to the underlying writer. It returns the length of p, and not of the escaped text, if all of it is
+// written, and 0 and an error if the write fails.
+func (w writer) Write(p []byte) (int, error) {
+	if err := Fprintf(w.out, "%s", p); err != nil {
+		return 0, err
+	}
+
+	return len(p), nil
+}
+
 // EscapeControls returns s with its control characters, U+0000 to U+001F and U+007F to U+009F, written as \u and
 // four hex digits. Newlines, tabs and a carriage return before a newline are kept. A carriage return on its own is
 // escaped, because the text after it can overwrite the line.
