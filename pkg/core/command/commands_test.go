@@ -280,6 +280,9 @@ func TestCmdEdit_InvalidCommandKeepsSessionRunning(t *testing.T) {
 		"wait abc":      "invalid timeout: abc",
 		"send":          "empty request",
 		"repeat 2 wiat": "unknown command: wiat",
+		"sendbin abc":   "invalid base64: illegal base64 data at input byte 0",
+
+		"repeat 2 sendbin abc": "invalid base64: illegal base64 data at input byte 0",
 	}
 
 	for raw, reason := range invalid {
@@ -996,6 +999,31 @@ func TestBinEdit_Execute(t *testing.T) {
 			expectedErr:     "",
 		},
 		{
+			name: "InvalidBase64 is reported and is not an error",
+			mockExecutionCtx: func(t *testing.T) core.ExecutionContext {
+				t.Helper()
+				exCtx := core.NewMockExecutionContext(t)
+				exCtx.EXPECT().BinaryMode("").Return("abc", nil)
+				exCtx.EXPECT().Print(
+					"Invalid binary request: abc (invalid base64: illegal base64 data at input byte 0)\n", color.FgRed,
+				).Return(nil)
+
+				return exCtx
+			},
+		},
+		{
+			name: "failure to report invalid base64",
+			mockExecutionCtx: func(t *testing.T) core.ExecutionContext {
+				t.Helper()
+				exCtx := core.NewMockExecutionContext(t)
+				exCtx.EXPECT().BinaryMode("").Return("abc", nil)
+				exCtx.EXPECT().Print(mock.Anything, color.FgRed).Return(assert.AnError)
+
+				return exCtx
+			},
+			expectedErr: "failed to print error message",
+		},
+		{
 			name: "BinaryModeError",
 			mockExecutionCtx: func(t *testing.T) core.ExecutionContext {
 				t.Helper()
@@ -1027,5 +1055,43 @@ func TestBinEdit_Execute(t *testing.T) {
 				assert.Equal(t, tt.expectedNextCmd, nextCmd)
 			}
 		})
+	}
+}
+
+// TestBinEdit_InvalidBase64KeepsSessionRunning runs a real CLI with the real command factory:
+// after invalid base64 in the binary editor the session must still send the next binary request.
+func TestBinEdit_InvalidBase64KeepsSessionRunning(t *testing.T) {
+	t.Parallel()
+
+	wsConn := core.NewMockConnectionHandler(t)
+	wsConn.EXPECT().SetOnMessage(mock.Anything)
+	wsConn.EXPECT().SendBinary(mock.Anything, []byte("test")).Return(nil).Once()
+
+	editor := core.NewMockEditor(t)
+	editor.EXPECT().SetInput(mock.Anything)
+	editor.EXPECT().BinaryEdit(mock.Anything, "").Return("abc", nil).Once()
+	editor.EXPECT().BinaryEdit(mock.Anything, "").Return("dGVzdA==", nil).Once()
+
+	formater := core.NewMockFormater(t)
+	formater.EXPECT().FormatMessage(core.RequestBinary, "dGVzdA==").Return("dGVzdA==", nil)
+	formater.EXPECT().FormatForFile(core.RequestBinary, "dGVzdA==").Return("dGVzdA==", nil)
+
+	var output bytes.Buffer
+
+	cli := core.NewCLI(NewFactory(nil), wsConn, &output, editor, formater)
+	done := make(chan error, 1)
+
+	go func() { done <- cli.Run(context.Background(), core.RunOptions{}) }()
+
+	cli.OnKeyEvent(core.KeyEvent{Key: core.KeyCtrlB})
+	cli.OnKeyEvent(core.KeyEvent{Key: core.KeyCtrlB})
+	cli.OnKeyEvent(core.KeyEvent{Key: core.KeyEsc})
+
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, core.ErrExit)
+		assert.Contains(t, output.String(), "Invalid binary request: abc (invalid base64: illegal base64 data at input byte 0)\n")
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not end after the exit key")
 	}
 }
