@@ -744,3 +744,34 @@ func TestFuzzyPicker_CursorStaysAtEndOfQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestFuzzyPicker_NoMatchesLineStays(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     string
+		wantQuery string
+		key       core.KeyEvent
+	}{
+		{name: "character", query: "zz", key: core.KeyEvent{Rune: 'z'}, wantQuery: "zzz"},
+		{name: "backspace", query: "zzz", key: core.KeyEvent{Key: core.KeyBackspace}, wantQuery: "zz"},
+		{name: "clear query with empty history", query: "zzz", key: core.KeyEvent{Key: core.KeyCtrlU}, wantQuery: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := new(bytes.Buffer)
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", tt.wantQuery).Return([]history.FuzzyMatch{})
+
+			picker := NewFuzzyPicker(output, mockHistory)
+
+			_, done, err := picker.handlePickerKey(tt.key, &pickerState{query: tt.query})
+
+			assert.NoError(t, err)
+			assert.False(t, done)
+			// After the line is printed, the cursor only goes back to the end of the query.
+			want := "\033[90mNo matches\033[0m\n\033[2A\r" + pickerPrompt + tt.wantQuery
+			assert.True(t, strings.HasSuffix(output.String(), want), "output: %q", output)
+		})
+	}
+}
