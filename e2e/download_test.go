@@ -225,6 +225,16 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			reason: `Get "http://` + refused + `/***@example.com/greet.yaml": dial tcp ` + refused + `: `,
 		},
 		{
+			name:   "password with a slash and a ?",
+			url:    "http://" + refused + "/alice:PASS?WORD@example.com/greet.yaml",
+			reason: `Get "http://` + refused + `/***": dial tcp ` + refused + `: `,
+		},
+		{
+			name:   "password with a slash and a #",
+			url:    "http://" + refused + "/alice:PASS#WORD@example.com/greet.yaml",
+			reason: `Get "http://` + refused + `/***": dial tcp ` + refused + `: `,
+		},
+		{
 			name:   "malformed address",
 			url:    "http://alice:PASSWORD/1@" + refused + "/greet.yaml?token=SECRET",
 			reason: "invalid URL",
@@ -239,7 +249,7 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 
 			assertFailure(t, res, tt.reason)
 
-			for _, secret := range []string{"alice", "PASSWORD", "SECRET"} {
+			for _, secret := range []string{"alice", "PASS", "WORD", "SECRET"} {
 				assert.NotContains(t, res.stdout+res.stderr, secret)
 			}
 

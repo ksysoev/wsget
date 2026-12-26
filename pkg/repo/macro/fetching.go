@@ -58,6 +58,7 @@ var errInsecureRedirect = errors.New("refused a redirect that leads from https t
 // A server that the download is redirected to does not learn the URL that redirected to it.
 // Its errors show a URL only without credentials, query string and fragment, because these can hold secrets.
 // A path that contains an @ is shown as *** up to its last @, because it can hold credentials too.
+// If the query string or the fragment contains an @, the whole path is shown as ***, for the same reason.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
 func Download(ctx context.Context, path, rawURL string) error {
 	return download(ctx, path, rawURL, downloadTimeout)
@@ -236,11 +237,17 @@ func sourceURL(u *url.URL) string {
 // If the path contains an @, everything between its first slash and its last @ is shown as ***: when a user name or
 // token has an unescaped slash, the text before the slash is parsed as the host, and the rest of the credentials as
 // the path. Valid paths can contain an @ too, and the two cannot be told apart. A percent-encoded @ does not count.
+// If the query string or the fragment contains an @, the whole path is shown as ***, unless it is empty or only a slash:
+// such credentials can also have an unescaped ? or # after the slash, and then the path ends inside them.
 func shownURL(u *url.URL) string {
 	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
 	path := u.EscapedPath()
 
-	if i := strings.LastIndex(path, "@"); i >= 0 {
+	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.EscapedFragment(), "@") {
+		if path != "" && path != "/" {
+			path = "/***"
+		}
+	} else if i := strings.LastIndex(path, "@"); i >= 0 {
 		path = "/***" + path[i:]
 	}
 
