@@ -28,6 +28,9 @@ var ErrConnectionClosed = errors.New("connection closed")
 // It wraps ErrConnectionClosed, so errors.Is matches both.
 var ErrNormalClosure = fmt.Errorf("%w: normal closure", ErrConnectionClosed)
 
+// errInvalidHeader does not quote the header: any part of a malformed one can hold a secret.
+var errInvalidHeader = errors.New(`invalid header: it must look like "Name: value"`)
+
 type reader interface {
 	Read(p []byte) (n int, err error)
 }
@@ -55,7 +58,7 @@ type Options struct {
 // New initializes a new WebSocket connection configuration with specified URL and options.
 // It takes wsURL, a string representing the WebSocket URL, and opts, a pointer to Options with custom settings.
 // It returns a pointer to a Connection and possible error if the URL is empty, poorly formatted, has no host or
-// a scheme other than ws, wss, http and https, or if headers are invalid. The error never quotes the URL, which can hold secrets.
+// a scheme other than ws, wss, http and https, or if headers are invalid. The error never quotes the URL or a header, which can hold secrets.
 func New(wsURL string, opts *Options) (*Connection, error) {
 	if wsURL == "" {
 		return nil, errors.New("url is empty")
@@ -80,11 +83,15 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 
 	for _, headerInput := range opts.Headers {
 		header, value, found := strings.Cut(headerInput, ":")
-		if !found {
-			return nil, fmt.Errorf("invalid header: %s", headerInput)
+		header = strings.TrimSpace(header)
+
+		// The HTTP client rejects an invalid name too, but its error quotes the name. When the colon after the name
+		// is missing, that is everything up to a colon in the credentials.
+		if !found || !isHeaderName(header) {
+			return nil, errInvalidHeader
 		}
 
-		headers.Add(strings.TrimSpace(header), strings.TrimSpace(value))
+		headers.Add(header, strings.TrimSpace(value))
 	}
 
 	if opts.UserAgent != "" && headers.Get("User-Agent") == "" {
@@ -108,6 +115,23 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 		msgSize: msgSize,
 		output:  opts.Output,
 	}, nil
+}
+
+// isHeaderName reports whether name can be the name of an HTTP header: a token of RFC 9110, which is not empty and
+// has only ASCII letters, digits and some punctuation.
+func isHeaderName(name string) bool {
+	const symbols = "!#$%&'*+-.^_`|~"
+
+	for _, r := range name {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+
+		if !isLetter && !isDigit && !strings.ContainsRune(symbols, r) {
+			return false
+		}
+	}
+
+	return name != ""
 }
 
 // SetOnMessage sets the callback function to handle incoming messages on the connection.

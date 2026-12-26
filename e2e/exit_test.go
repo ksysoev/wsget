@@ -313,7 +313,7 @@ func TestExitCode_InvalidArguments(t *testing.T) {
 		{name: "no URL", reason: "accepts 1 arg(s), received 0"},
 		{name: "unknown flag", args: []string{"--bogus"}, reason: "unknown flag: --bogus"},
 		{name: "wait without a request", args: []string{"-w", "5"}, reason: "could be used only with request"},
-		{name: "invalid header", args: []string{"-H", "no colon"}, reason: "invalid header: no colon"},
+		{name: "invalid header", args: []string{"-H", "no colon"}, reason: "invalid header: it must look like"},
 	}
 
 	for _, tt := range tests {

@@ -95,6 +95,30 @@ func TestConnect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 	}
 }
 
+func TestConnect_KeepsHeaderSecretsOutOfErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+	}{
+		{name: "no colon", header: "Authorization Bearer SECRET"},
+		{name: "colon only in the credentials", header: "Authorization Basic SECRET:PASSWORD"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, silent)
+
+			res := runWsget(t, srv.url, "-H", tt.header, "-r", "x")
+
+			assertFailure(t, res, `invalid header: it must look like "Name: value"`)
+
+			for _, secret := range []string{"SECRET", "PASSWORD"} {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+		})
+	}
+}
+
 func TestConnect_KeepsURLSecretsFromRedirectTarget(t *testing.T) {
 	tests := []struct {
 		name string
