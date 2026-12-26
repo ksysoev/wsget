@@ -460,6 +460,7 @@ func TestDownload_RedirectSchemes(t *testing.T) {
 
 			require.ErrorIs(t, err, errInsecureRedirect)
 			assert.ErrorContains(t, err, "from https to http")
+			assert.ErrorContains(t, err, `Get "http://`, "the error must show the refused address")
 			assert.NotContains(t, err.Error(), "alice")
 			assert.NotContains(t, err.Error(), "PASSWORD")
 			assert.NotContains(t, err.Error(), "SECRET")

@@ -79,12 +79,17 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 		return fmt.Errorf("fail to download macro: %w", errInvalidURL)
 	}
 
-	recorder := &urlRecorder{next: http.DefaultTransport, last: req.URL}
-	client := &http.Client{Transport: recorder, CheckRedirect: checkRedirect}
+	// The address in use: the user's, or after a redirect the one it leads to, even if that redirect is refused.
+	current := req.URL
+	client := &http.Client{CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		current = next.URL
+
+		return checkRedirect(next, via)
+	}}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return newFetchError(ctx, reqCtx, timeout, recorder.last, err)
+		return newFetchError(ctx, reqCtx, timeout, current, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -99,7 +104,7 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadSize+1))
 	if err != nil {
-		return newFetchError(ctx, reqCtx, timeout, recorder.last, err)
+		return newFetchError(ctx, reqCtx, timeout, current, err)
 	}
 
 	if len(body) > maxDownloadSize {
@@ -128,21 +133,6 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 	}
 
 	return saveConfig(file, cfg)
-}
-
-// urlRecorder is an http.RoundTripper that remembers the URL of the last request it passed to next.
-// It is not safe for concurrent use: every download needs its own.
-type urlRecorder struct {
-	next http.RoundTripper
-	last *url.URL
-}
-
-// RoundTrip records the URL of req and passes req to the next http.RoundTripper.
-// It returns the response and the error of that one unchanged.
-func (r *urlRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.last = req.URL
-
-	return r.next.RoundTrip(req)
 }
 
 // checkRedirect prepares req, the request that follows a redirect. It takes via, the requests made so far.
@@ -303,11 +293,11 @@ func newTooLargeError() error {
 
 // newFetchError builds the error for a request or a response body read that failed.
 // It takes ctx, the caller's context, reqCtx, the request's context that carries the time limit,
-// timeout of type time.Duration, that limit, requested, the URL of the last request, and err, the failure itself.
+// timeout of type time.Duration, that limit, current, the address in use, and err, the failure itself.
 // It must not be used for a failure to parse or validate the file: those are not caused by the contexts.
 // It returns an error that wraps ctx's error when the caller's context is done, context.DeadlineExceeded
 // when only the time limit expired, and err without the secrets of its URL otherwise.
-func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, requested *url.URL, err error) error {
+func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, current *url.URL, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("fail to download macro: %w", ctxErr)
 	}
@@ -316,16 +306,16 @@ func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, requested
 		return fmt.Errorf("fail to download macro: timed out after %s: %w", timeout, context.DeadlineExceeded)
 	}
 
-	return fmt.Errorf("fail to download macro: %w", redactURLError(err, requested))
+	return fmt.Errorf("fail to download macro: %w", redactURLError(err, current))
 }
 
 // redactURLError removes the secrets of the URL from err, a failure of the HTTP client.
-// It takes requested, the URL of the last request. After a redirect it is not the one the user gave.
+// It takes current, the address in use when it failed. After a redirect it is not the one the user gave.
 // The URL in the client's error is not used: the client masks only the password in it and writes the user name decoded,
 // so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if it is not a *url.Error, errInvalidRedirect if the server redirected to an address
-// that cannot be used, and otherwise a *url.Error that keeps the cause and shows only the scheme, host and path of requested.
-func redactURLError(err error, requested *url.URL) error {
+// that cannot be used, and otherwise a *url.Error that keeps the cause and shows only the scheme, host and path of current.
+func redactURLError(err error, current *url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
 		return err
@@ -333,9 +323,9 @@ func redactURLError(err error, requested *url.URL) error {
 
 	// The client has no error type for a redirect address that cannot be parsed, so only its text tells it apart.
 	// The user's own URL is already checked, so another unusable one comes from a redirect too.
-	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") || !isHTTPURL(requested) {
+	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") || !isHTTPURL(current) {
 		return errInvalidRedirect
 	}
 
-	return &url.Error{Op: urlErr.Op, URL: sourceURL(requested), Err: urlErr.Err}
+	return &url.Error{Op: urlErr.Op, URL: sourceURL(current), Err: urlErr.Err}
 }
