@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -90,10 +89,6 @@ func TestControls_OutputFileIsTerminal(t *testing.T) {
 }
 
 func TestControls_OutputFileIsPipe(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("macOS does not let wsget open /dev/stdout for reading and writing when it is a pipe")
-	}
-
 	const raw = "a" + clearScreen + "b\rc\x00\u009b"
 
 	srv := startServer(t, push(text(raw), text("{\"k\u009b2Jx\":\"\u009b2J\"}")))

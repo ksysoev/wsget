@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -146,6 +148,87 @@ func TestOutputFile_KeptWhenConnectionFails(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "old capture\n", string(content))
+}
+
+// limitAccess changes the mode of an output file to one that refuses the user some access.
+func limitAccess(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root may read and write every file")
+	}
+
+	require.NoError(t, os.Chmod(path, mode))
+}
+
+// readLimited returns the content of an output file whose access was limited by limitAccess.
+func readLimited(t *testing.T, path string) string {
+	t.Helper()
+
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	return string(content)
+}
+
+func TestOutputFile_WriteOnly(t *testing.T) {
+	srv := startServer(t, echo)
+	path := writeOldOutput(t, strings.Repeat("old capture\n", 100))
+	limitAccess(t, path, 0o200)
+
+	res := runWsget(t, srv.url, "-r", "hello", "-w", "5", "-o", path)
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, "hello\n\nhello\n\n", readLimited(t, path))
+}
+
+func TestOutputFile_WriteOnlyKeptWhenConnectionFails(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+
+	path := writeOldOutput(t, "old capture\n")
+	limitAccess(t, path, 0o200)
+
+	res := runWsget(t, "ws"+strings.TrimPrefix(srv.URL, "http"), "-r", "hello", "-w", "5", "-o", path)
+
+	assert.Equal(t, 1, res.exitCode)
+	assert.Contains(t, res.stderr, "websocket connection failed")
+	assert.Equal(t, "old capture\n", readLimited(t, path))
+}
+
+func TestOutputFile_NotWritable(t *testing.T) {
+	var requests atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	path := writeOldOutput(t, "old capture\n")
+	limitAccess(t, path, 0o400)
+
+	res := runWsget(t, "ws"+strings.TrimPrefix(srv.URL, "http"), "-r", "hello", "-w", "5", "-o", path)
+
+	assert.Equal(t, 1, res.exitCode)
+	assert.Contains(t, res.stderr, "fail to open output file: open "+path+": permission denied")
+	assert.Zero(t, requests.Load(), "wsget must fail before it connects")
+	assert.Equal(t, "old capture\n", readLimited(t, path))
+}
+
+// Opening a named pipe for writing only waits for a reader, so wsget must not do that.
+func TestOutputFile_NamedPipeWithoutReader(t *testing.T) {
+	srv := startServer(t, echo)
+	path := filepath.Join(t.TempDir(), "pipe")
+	require.NoError(t, syscall.Mkfifo(path, 0o600))
+
+	res := runWsget(t, srv.url, "-r", "hello", "-w", "5", "-o", path)
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, []message{text("hello")}, srv.messages())
+	assert.Equal(t, "->\nhello\n<-\nhello\n", res.stdout)
 }
 
 func TestStdout_HasNoColourCodes(t *testing.T) {
