@@ -1,12 +1,14 @@
 name: WSGet
 
-on: [push]
+on: [push, pull_request]
 
 permissions:
   contents: read
 
 jobs:
   tests:
+    # A branch of this repo is already covered by its push, so pull requests run only for forks.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,3 +32,21 @@ jobs:
         uses: codecov/codecov-action@v7
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  e2e:
+    # The same condition as for the tests job.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+      - name: E2E tests
+        run: make e2e
