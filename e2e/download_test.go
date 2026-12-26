@@ -65,20 +65,25 @@ func TestDownload_MacroWorksInNextSession(t *testing.T) {
 	tests := []struct {
 		name    string
 		content string
+		file    string
+		args    []string
 	}{
-		{name: "small file", content: macro},
-		{name: "file of the largest size", content: padded(macro, maxMacroSize)},
+		{name: "small file", content: macro, args: []string{"-n", "greet.yaml"}, file: "greet.yaml"},
+		{name: "file of the largest size", content: padded(macro, maxMacroSize), args: []string{"-n", "greet.yaml"}, file: "greet.yaml"},
+		{name: "no file name", content: macro, file: "default.yaml"},
+		{name: "file name without an extension", content: macro, args: []string{"-n", "mymacros"}, file: "mymacros.yaml"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			configDir := t.TempDir()
 
-			res := runWsgetIn(t, configDir, "download", serveMacro(t, tt.content), "-n", "greet.yaml")
+			args := append([]string{"download", serveMacro(t, tt.content)}, tt.args...)
+			res := runWsgetIn(t, configDir, args...)
 
 			assertSuccess(t, res, "")
 			assert.Empty(t, res.stdout)
-			require.FileExists(t, macroPath(configDir, "greet.yaml"))
+			require.FileExists(t, macroPath(configDir, tt.file))
 
 			srv := startServer(t, echo)
 

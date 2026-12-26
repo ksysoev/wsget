@@ -97,7 +97,7 @@ func initMacroDownloadCommand(args *flags) *cobra.Command {
 		RunE:  createMacroDownloadRunner(args, &fileName),
 	}
 
-	cmd.Flags().StringVarP(&fileName, "name", "n", "default", "File name to save the macro")
+	cmd.Flags().StringVarP(&fileName, "name", "n", "default", "File name to save the macro, .yaml is added when the name does not end in .yaml or .yml")
 
 	return cmd
 }

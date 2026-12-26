@@ -157,3 +157,40 @@ func TestRunMacroDownloadCommand_Interrupted(t *testing.T) {
 
 	assert.NoFileExists(t, filepath.Join(configDir, macroDir, name))
 }
+
+func TestMacroDownload_FileName(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	tests := []struct {
+		name string
+		want string
+		args []string
+	}{
+		{name: "no name", want: "default.yaml"},
+		{name: "no extension", args: []string{"-n", "mymacros"}, want: "mymacros.yaml"},
+		{name: "yaml extension", args: []string{"-n", "mymacros.yaml"}, want: "mymacros.yaml"},
+		{name: "yml extension", args: []string{"-n", "mymacros.yml"}, want: "mymacros.yml"},
+		{name: "other extension", args: []string{"-n", "mymacros.v1"}, want: "mymacros.v1.yaml"},
+		{name: "extension without a dot", args: []string{"-n", "myyaml"}, want: "myyaml.yaml"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configDir := t.TempDir()
+
+			cmd := initMacroDownloadCommand(&flags{configDir: configDir})
+			cmd.SetArgs(append([]string{httpServ.URL}, tt.args...))
+			require.NoError(t, cmd.Execute())
+
+			entries, err := os.ReadDir(filepath.Join(configDir, macroDir))
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			assert.Equal(t, tt.want, entries[0].Name())
+		})
+	}
+}
