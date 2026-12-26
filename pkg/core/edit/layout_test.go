@@ -475,6 +475,18 @@ func TestContent_ResizedTerminal(t *testing.T) {
 	}
 }
 
+func TestContent_ResizedTerminalKeepsTextThatFits(t *testing.T) {
+	columns, rows := 120, 24
+	c := &Content{size: func() (int, int) { return columns, rows }}
+	c.ReplaceText(strings.Repeat("a", 100))
+
+	// A terminal may not wrap the text again, so going up to its first row could erase what is above it.
+	columns, rows = 40, 20
+
+	assert.Equal(t, "x", c.InsertSymbol('x'))
+	assert.Equal(t, "\r\x1b[20C", c.MovePositionLeft())
+}
+
 // TestContent_ScreenShowsText does random changes and checks after each that the screen shows the text and the cursor.
 func TestContent_ScreenShowsText(t *testing.T) {
 	const changes = 400

@@ -70,19 +70,23 @@ func (c *Content) ReplaceText(text string) string {
 	return output + written
 }
 
-// layout returns the layout of the text in the terminal as it is now.
+// layout returns the layout of the text in the terminal as it is now. If the size of the terminal has changed, but
+// the whole text is on the screen and still fits, there is no need to write it again, so the view gets the new layout.
 func (c *Content) layout() layout {
 	l := layout{start: textWidth([]rune(c.prompt))}
-	if c.size == nil {
-		return l
+
+	if c.size != nil {
+		columns, rows := c.size()
+		l.columns = max(columns, 0)
+
+		// One row is left for what the open hook writes above the text. The close hook must find it there.
+		if rows > 0 {
+			l.rows = max(rows-1, 1)
+		}
 	}
 
-	columns, rows := c.size()
-	l.columns = max(columns, 0)
-
-	// One row is left for what the open hook writes above the text. The close hook must find it there.
-	if rows > 0 {
-		l.rows = max(rows-1, 1)
+	if c.view.layout != l && c.view.layout.fits(c.text) && l.fits(c.text) {
+		c.view.layout = l
 	}
 
 	return l
