@@ -65,7 +65,7 @@ func (c *Content) ReplaceText(text string) string {
 
 	c.text = runes
 	c.pos = len(c.text)
-	written, _ := c.render(l, 0)
+	written, _ := c.render(l, shown(c.text, 0, len(c.text)), 0)
 
 	return output + written
 }
@@ -97,21 +97,22 @@ func (c *Content) isPlain(l layout, text []rune) bool {
 	return c.view.layout == l && l.isPlain(text)
 }
 
-// render returns the output that writes the visible text from the given position on, and the cell where it leaves
-// the cursor. That is the end of the text, or a place in the last visible row if the text goes on below it.
+// render returns the output that writes the visible part of text from the given position on, and the cell where it
+// leaves the cursor. That is the end of the text, or a place in the last visible row if the text goes on below it.
+// The text must be the one of the editor as the function shown returns it, and the position is one in it.
 // Everything after the position must be blank on the screen.
-func (c *Content) render(l layout, from int) (output string, end cell) {
+func (c *Content) render(l layout, text []rune, from int) (output string, end cell) {
 	var written strings.Builder
 
-	at := l.end(c.text[:from])
+	at := l.end(text[:from])
 	last := c.view.top + l.rows - 1
 	isRowFull := false
 
-	for i := from; i < len(c.text); i++ {
-		r := c.text[i]
+	for i := from; i < len(text); i++ {
+		r := text[i]
 
 		// A line break in the last visible row would scroll the screen.
-		if row := l.rowOf(c.text, i, at); l.rows > 0 && (row > last || (row == last && r == NewLine)) {
+		if row := l.rowOf(text, i, at); l.rows > 0 && (row > last || (row == last && r == NewLine)) {
 			break
 		}
 
@@ -145,13 +146,13 @@ func (c *Content) render(l layout, from int) (output string, end cell) {
 // moveTo moves the cursor to the given position and returns the output for that. It works for any text,
 // also when it is not plain.
 func (c *Content) moveTo(l layout, pos int) string {
-	to := l.end(c.text[:pos])
+	to := l.cellOf(c.text, pos)
 
-	if c.view != (view{layout: l, top: l.scroll(c.view.top, to.row, l.end(c.text).row)}) {
+	if c.view != (view{layout: l, top: l.scroll(c.view.top, to.row, l.cellOf(c.text, len(c.text)).row)}) {
 		return c.repaint(l, c.text, pos)
 	}
 
-	from := l.end(c.text[:c.pos])
+	from := l.cellOf(c.text, c.pos)
 	c.pos = pos
 
 	return moveCursor(from, to)
@@ -161,23 +162,24 @@ func (c *Content) moveTo(l layout, pos int) string {
 // It returns the output that updates the screen. It works for any text, also when it is not plain.
 func (c *Content) redraw(l layout, text []rune, from, pos int) string {
 	// A character without a width is in the cell of the one before it, so that one is written again too.
-	for from > 0 && (isCombining(c.text, from) || isCombining(text, from)) {
+	// So is a carriage return: whether it is shown depends on the character after it.
+	for from > 0 && (isCombining(c.text, from) || isCombining(text, from) || text[from-1] == '\r') {
 		from--
 	}
 
-	start, to := l.end(text[:from]), l.end(text[:pos])
-	top := l.scroll(c.view.top, to.row, l.end(text).row)
+	start, to := l.cellOf(text, from), l.cellOf(text, pos)
+	top := l.scroll(c.view.top, to.row, l.cellOf(text, len(text)).row)
 
 	if from == 0 || start.row < top || c.view != (view{layout: l, top: top}) {
 		return c.repaint(l, text, pos)
 	}
 
-	output := moveCursor(l.end(c.text[:c.pos]), start) + clearBelow
+	output := moveCursor(l.cellOf(c.text, c.pos), start) + clearBelow
 
 	c.text = text
 	c.pos = pos
 	c.typed.isKnown = false
-	written, end := c.render(l, from)
+	written, end := c.render(l, shown(text, 0, len(text)), len(shown(text, 0, from)))
 
 	return output + written + moveCursor(end, to)
 }
@@ -185,9 +187,10 @@ func (c *Content) redraw(l layout, text []rune, from, pos int) string {
 // repaint replaces the text, moves the cursor to pos and returns the output that writes all visible rows again.
 func (c *Content) repaint(l layout, text []rune, pos int) string {
 	output := c.moveToTop(l) + clearBelow
-	to := l.end(text[:pos])
+	to := l.cellOf(text, pos)
+	visible := shown(text, 0, len(text))
 
-	c.view = view{layout: l, top: l.scroll(c.view.top, to.row, l.end(text).row)}
+	c.view = view{layout: l, top: l.scroll(c.view.top, to.row, l.end(visible).row)}
 	c.text = text
 	c.pos = pos
 	c.typed.isKnown = false
@@ -196,7 +199,7 @@ func (c *Content) repaint(l layout, text []rune, pos int) string {
 		output += c.prompt
 	}
 
-	written, end := c.render(l, l.rowStart(text, c.view.top))
+	written, end := c.render(l, visible, l.rowStart(visible, c.view.top))
 
 	return output + written + moveCursor(end, to)
 }
@@ -206,15 +209,17 @@ func (c *Content) moveToTop(l layout) string {
 	row := 0
 
 	if c.view.layout == l {
-		row = l.end(c.text[:c.pos]).row - c.view.top
+		row = l.cellOf(c.text, c.pos).row - c.view.top
 	} else {
 		// The terminal has another size now, and it has wrapped the visible text again.
-		start := c.view.layout.rowStart(c.text, c.view.top)
+		beforeCursor := shown(c.text, 0, c.pos)
+
+		start := c.view.layout.rowStart(shown(c.text, 0, len(c.text)), c.view.top)
 		if start > 0 {
 			l.start = 0
 		}
 
-		row = l.end(c.text[start:max(start, c.pos)]).row
+		row = l.end(beforeCursor[min(start, len(beforeCursor)):]).row
 	}
 
 	return moveCursor(cell{row: row, column: -1}, cell{})
@@ -222,15 +227,17 @@ func (c *Content) moveToTop(l layout) string {
 
 // appendSymbol adds a symbol at the end of the text, where the cursor is, and returns the output for that.
 func (c *Content) appendSymbol(l layout, symbol rune) string {
-	if c.view.layout != l {
+	// A carriage return at the end is shown as an escape, but not when a newline follows.
+	if c.view.layout != l || (symbol == NewLine && c.PrevSymbol() == '\r') {
 		return c.redraw(l, append(c.without(c.pos, c.pos), symbol), c.pos, c.pos+1)
 	}
 
 	if !c.typed.isKnown || c.typed.layout != l {
-		c.typed = typedEnd{layout: l, at: l.end(c.text), isKnown: true}
+		c.typed = typedEnd{layout: l, at: l.cellOf(c.text, len(c.text)), isKnown: true}
 	}
 
-	before, after := c.typed.at, l.advance(c.typed.at, symbol)
+	visible := shown([]rune{symbol}, 0, 1)
+	before, after := c.typed.at, l.advanceAll(c.typed.at, visible)
 	output := ""
 
 	if hidden := after.row - c.view.top - l.rows + 1; l.rows > 0 && hidden > 0 {
@@ -252,15 +259,15 @@ func (c *Content) appendSymbol(l layout, symbol rune) string {
 	c.pos++
 
 	if l.columns == 0 {
-		return output + string(symbol)
+		return output + string(visible)
 	}
 
 	last := c.pos - 1
 
 	switch {
 	case !isCombining(c.text, last):
-		if cellWidth(symbol) > 0 && c.typed.at.column == 0 {
-			return output + string(symbol) + wrapRow
+		if cellWidth(visible[0]) > 0 && c.typed.at.column == 0 {
+			return output + string(visible) + wrapRow
 		}
 	case before.column == 0 || cellWidth(symbol) > 0:
 		// The cursor may already be in the row after the character that the symbol belongs to,
@@ -268,7 +275,7 @@ func (c *Content) appendSymbol(l layout, symbol rune) string {
 		return output + c.redraw(l, c.text, last, c.pos)
 	}
 
-	return output + string(symbol)
+	return output + string(visible)
 }
 
 // lineStart returns the position where the line that contains the given position starts.
@@ -477,7 +484,7 @@ func (c *Content) Clear() string {
 	case c.view.layout == l && l.fits(c.text):
 		output = c.MoveToEnd()
 
-		for range l.end(c.text).row {
+		for range l.cellOf(c.text, len(c.text)).row {
 			output += LineClear + ReturnCarriage + LineUp
 		}
 

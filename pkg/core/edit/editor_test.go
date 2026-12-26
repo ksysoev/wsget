@@ -962,6 +962,12 @@ func TestEditor_HandleTabCompletion(t *testing.T) {
 			expectedOutput: "",
 		},
 		{
+			name:           "Match with control characters",
+			currentWord:    "tes",
+			searchResult:   "test\x1b[2J",
+			expectedOutput: `t\u001b[2J`,
+		},
+		{
 			name:           "Match found with completion",
 			currentWord:    "tes",
 			searchResult:   "test",
