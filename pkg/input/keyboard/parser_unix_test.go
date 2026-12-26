@@ -102,6 +102,7 @@ func TestParser(t *testing.T) {
 		{name: "character after Alt+]", in: "\x1b]a", want: []KeyEvent{char('a')}},
 		{name: "Ctrl+C after Alt+] and a character", in: "\x1b]a\x03", want: []KeyEvent{char('a'), press(KeyCtrlC)}},
 		{name: "Up after Alt+Shift+P", in: "\x1bP\x1b[A", want: []KeyEvent{press(KeyArrowUp)}},
+		{name: "mode of the terminal", in: "\x1b[?2026;2$ya", want: []KeyEvent{char('a')}},
 		{name: "mouse click", in: "\x1b[M !\xffa", want: []KeyEvent{char('a')}},
 		{name: "F1 in the Linux console", in: "\x1b[[Aa", want: []KeyEvent{char('a')}},
 	}

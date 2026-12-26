@@ -263,8 +263,13 @@ func unknownSequence(buf []byte) (size int, partial bool) {
 		return mouseSize, false
 	}
 
+	// Replies of the terminal, such as "ESC [ ? 2026 ; 2 $ y", have one of "<=>?" first and may have punctuation
+	// before the last byte.
+	isReply := len(buf) > altSize && buf[altSize] >= '<' && buf[altSize] <= '?'
+
 	for i := altSize; i < len(buf); i++ {
 		switch b := buf[i]; {
+		case isReply && b >= ' ' && b <= '/':
 		case b >= '0' && b <= '?':
 			// Digits, and the punctuation next to them in ASCII, are the parameters of a key.
 		case b >= '@' && b <= '~', b == '$' && i > altSize:
