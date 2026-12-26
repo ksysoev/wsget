@@ -102,6 +102,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		UserAgent:           "wsget/" + args.version,
 		MaxMessageSize:      args.maxMsgSize,
 		Timeout:             time.Duration(args.timeout) * time.Second,
+		Warnings:            os.Stderr,
 	}
 
 	if args.verbose {
