@@ -40,13 +40,29 @@ func (r *urlRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return r.next.RoundTrip(req)
 }
 
+// shownURL returns the address to show for u in an error: its scheme, host and path.
+// Credentials, the query string and the fragment can hold secrets.
+// If the path contains an @, everything between its first slash and its last @ is shown as ***: when a user name or
+// token has an unescaped slash, the text before the slash is parsed as the host, and the rest of the credentials as
+// the path. Valid paths can contain an @ too, and the two cannot be told apart. A percent-encoded @ does not count.
+func shownURL(u *url.URL) string {
+	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
+	path := u.EscapedPath()
+
+	if i := strings.LastIndex(path, "@"); i >= 0 {
+		path = "/***" + path[i:]
+	}
+
+	return origin.String() + path
+}
+
 // redactURLError removes the secrets of the URL from err, a failure of the WebSocket handshake.
 // It takes requested, the URL of the last request of the handshake, or nil if none was sent. After a redirect it is
 // not the one the user gave. The URL in the HTTP client's error is not used: the client masks only the password in it
 // and writes the user name decoded, so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if there is no *url.Error in it, and errInvalidRedirect if the server redirected to an
-// address that cannot be used. Otherwise it returns a *url.Error that keeps the cause and shows only the scheme,
-// host and path of the URL: credentials, the query string and the fragment can hold secrets.
+// address that cannot be used. Otherwise it returns a *url.Error that keeps the cause and shows the URL as
+// shownURL does.
 func redactURLError(err error, requested *url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
@@ -63,7 +79,5 @@ func redactURLError(err error, requested *url.URL) error {
 		return errInvalidRedirect
 	}
 
-	shown := url.URL{Scheme: requested.Scheme, Host: requested.Host, Path: requested.Path, RawPath: requested.RawPath}
-
-	return &url.Error{Op: urlErr.Op, URL: shown.String(), Err: urlErr.Err}
+	return &url.Error{Op: urlErr.Op, URL: shownURL(requested), Err: urlErr.Err}
 }

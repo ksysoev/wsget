@@ -69,8 +69,9 @@ func characterKey(sequence []byte) *KeyEvent {
 	return nil
 }
 
-// specialKey returns the key for a sequence of one of commonKeys that has modifiers, such as "ESC [ 1 ; 129 A" for Up
-// with Num Lock on in the kitty keyboard protocol. It returns nil if other modifiers than the locks are pressed.
+// specialKey returns the key for a sequence of a special key that has modifiers, such as "ESC [ 1 ; 129 A" for Up with
+// Num Lock on in the kitty keyboard protocol. It knows commonKeys without modifiers and altSequences, and returns nil
+// for the others.
 func specialKey(sequence []byte) *KeyEvent {
 	params, last := splitSequence(sequence)
 	if len(params) != 2 {
@@ -78,26 +79,33 @@ func specialKey(sequence []byte) *KeyEvent {
 	}
 
 	mods, pressed := parseModifiers(params[1])
-	if !pressed || mods != 0 {
+	if !pressed {
 		return nil
 	}
 
 	number := params[0]
-	if last != '~' {
-		if number != "1" {
-			return nil
+
+	switch mods {
+	case 0:
+		if last != '~' {
+			if number != "1" {
+				return nil
+			}
+
+			// The number is there only because the modifiers follow it.
+			number = ""
 		}
 
-		// The number is there only because the modifiers follow it.
-		number = ""
+		if key, ok := commonKeys[string(csiStart)+number+string(last)]; ok {
+			return &KeyEvent{Key: key}
+		}
+	case modAlt:
+		if event, ok := altSequences[string(csiStart)+number+";3"+string(last)]; ok {
+			return &event
+		}
 	}
 
-	key, ok := commonKeys[string(csiStart)+number+string(last)]
-	if !ok {
-		return nil
-	}
-
-	return &KeyEvent{Key: key}
+	return nil
 }
 
 // splitSequence returns the parameters and the last byte of a sequence that starts with Esc and csiStart. It returns

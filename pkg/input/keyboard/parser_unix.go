@@ -55,29 +55,53 @@ var commonKeys = map[string]Key{
 	"[24~": KeyF12,
 }
 
+// altSequences are the special keys together with Alt that wsget has a use for, by what terminals send for them after
+// Esc. They are reported as the shortcuts that other terminals send for the same keys: Ctrl+W, or Alt with one of
+// altKeys. Pressing Esc and then the key at once sends the same bytes as some of them, so it counts as Alt too.
+var altSequences = map[string]KeyEvent{
+	// Alt+Backspace. Backspace sends one of these two bytes.
+	"\x7f": {Key: KeyCtrlW},
+	"\b":   {Key: KeyCtrlW},
+	// Alt+Left. The last form is for a terminal whose arrow keys are in application mode.
+	"[1;3D":                {Key: KeyEsc, Rune: 'b'},
+	string(escByte) + "[D": {Key: KeyEsc, Rune: 'b'},
+	string(escByte) + "OD": {Key: KeyEsc, Rune: 'b'},
+	// Alt+Right, in the same forms.
+	"[1;3C":                {Key: KeyEsc, Rune: 'f'},
+	string(escByte) + "[C": {Key: KeyEsc, Rune: 'f'},
+	string(escByte) + "OC": {Key: KeyEsc, Rune: 'f'},
+	// Alt+Delete.
+	"[3;3~":                 {Key: KeyEsc, Rune: 'd'},
+	string(escByte) + "[3~": {Key: KeyEsc, Rune: 'd'},
+}
+
 // parser finds the pressed keys in the bytes that a terminal sends. The result does not depend on how the bytes
 // are split into reads: the parser keeps the start of a key until the rest arrives. Create it with newParser.
 type parser struct {
-	// keys are the special keys by what the terminal sends for them.
-	keys map[string]Key
+	// keys are the events for the special keys, alone or with Alt, by what the terminal sends for them.
+	keys map[string]KeyEvent
 	// buf has the bytes that are not reported yet.
 	buf []byte
 }
 
-// newParser creates a parser that knows commonKeys and the keys of the current terminal. In terminalKeys, the sequence
-// at index i belongs to the key KeyF1 - i. The terminal's own keys win if both have the same sequence.
+// newParser creates a parser that knows commonKeys, altSequences and the keys of the current terminal. In terminalKeys,
+// the sequence at index i belongs to the key KeyF1 - i. The terminal's own keys win if both have the same sequence.
 func newParser(terminalKeys []string) *parser {
-	known := make(map[string]Key, len(commonKeys)+len(terminalKeys))
+	known := make(map[string]KeyEvent, len(commonKeys)+len(altSequences)+len(terminalKeys))
 
 	for sequence, key := range commonKeys {
-		known[string(escByte)+sequence] = key
+		known[string(escByte)+sequence] = KeyEvent{Key: key}
+	}
+
+	for sequence, event := range altSequences {
+		known[string(escByte)+sequence] = event
 	}
 
 	// If two keys send the same, the first one is reported, as in the original library.
 	for i := len(terminalKeys) - 1; i >= 0; i-- {
 		// A key that the terminal does not have may be empty or have any bytes. Esc itself is not a sequence.
 		if sequence := terminalKeys[i]; len(sequence) > 1 && sequence[0] == escByte {
-			known[sequence] = KeyF1 - Key(i) //nolint:gosec // there are 22 keys
+			known[sequence] = KeyEvent{Key: KeyF1 - Key(i)} //nolint:gosec // there are 22 keys
 		}
 	}
 
@@ -152,13 +176,13 @@ func (p *parser) next(buf []byte, final bool) (event *KeyEvent, size int) {
 
 // nextSequence is next for bytes that start with Esc.
 func (p *parser) nextSequence(buf []byte, final bool) (event *KeyEvent, size int) {
-	key, size, partial := p.lookup(buf)
+	known, size, partial := p.lookup(buf)
 
 	switch {
 	case partial && !final:
 		return nil, 0
 	case size > 0:
-		return &KeyEvent{Key: key}, size
+		return &known, size
 	case len(buf) == 1:
 		return &KeyEvent{Key: KeyEsc}, 1
 	}
@@ -201,22 +225,23 @@ func (p *parser) nextSequence(buf []byte, final bool) (event *KeyEvent, size int
 
 // lookup finds the longest known key that buf starts with, and returns a zero size if there is none.
 // The result partial is true if buf is too short to tell, because it is the start of a longer known key.
-func (p *parser) lookup(buf []byte) (key Key, size int, partial bool) {
-	for sequence, k := range p.keys {
+func (p *parser) lookup(buf []byte) (event KeyEvent, size int, partial bool) {
+	for sequence, e := range p.keys {
 		switch {
 		case len(sequence) > len(buf):
 			partial = partial || strings.HasPrefix(sequence, string(buf))
 		case len(sequence) > size && string(buf[:len(sequence)]) == sequence:
-			key, size = k, len(sequence)
+			event, size = e, len(sequence)
 		}
 	}
 
-	return key, size, partial
+	return event, size, partial
 }
 
 // nextAfterTwoEsc is next for bytes that start with Esc twice. Some terminals send a special key together with Alt
-// like that, such as "ESC ESC [ A" for Alt+Up, and wsget has no use for these keys. Otherwise it is Esc pressed twice,
-// or before a key in an extended form, which has Alt in its modifiers.
+// like that, such as "ESC ESC [ A" for Alt+Up. Those that wsget has a use for are in altSequences, so lookup has found
+// them already, and the others are skipped. Otherwise it is Esc pressed twice, or before a key in an extended form, which
+// has Alt in its modifiers.
 func nextAfterTwoEsc(buf []byte, final bool) (event *KeyEvent, size int) {
 	if len(buf) == 2 {
 		if final {
