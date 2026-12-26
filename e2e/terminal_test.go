@@ -17,8 +17,12 @@ import (
 const (
 	keyEnter = "\r"
 	keyEsc   = "\x1b"
+	keyTab   = "\t"
+	keyUp    = "\x1b[A"
+	keyCtrlB = "\x02"
 	keyCtrlC = "\x03"
 	keyCtrlD = "\x04"
+	keyCtrlR = "\x12"
 )
 
 // The codes wsget sends to hide and show the cursor. The cursor is shown only in an editor and after the session.
@@ -87,6 +91,17 @@ func startEditor(t *testing.T, url string, env ...string) *terminal {
 	return term
 }
 
+// startEditorIn is startEditor with configDir as the config directory. It must not be empty: wsget would use ~/.wsget.
+func startEditorIn(t *testing.T, configDir, url string) *terminal {
+	t.Helper()
+
+	if configDir == "" {
+		t.Fatal("the config directory is empty")
+	}
+
+	return startEditor(t, url, "WSGET_CONFIG_DIR="+configDir)
+}
+
 // isRaw reports whether the terminal hands over every key at once, which is how wsget reads the keyboard.
 func (term *terminal) isRaw() bool {
 	conn, err := term.tty.SyscallConn()
@@ -139,12 +154,37 @@ func (term *terminal) typeText(t *testing.T, text string) {
 	term.waitFor(t, text)
 }
 
-// submit types text and presses Enter, late enough after the text not to be taken for a part of a paste.
+// submit types text and presses Enter.
 func (term *terminal) submit(t *testing.T, text string) {
 	t.Helper()
 
 	term.typeText(t, text)
-	// The last key was handled before its text was shown, so this gap is certain and not a guess.
+	term.pressEnter(t)
+}
+
+// pressEnter presses Enter in an editor, late enough after the last key not to be taken for a part of a paste.
+// The caller must have waited until the terminal showed the effect of that key.
+func (term *terminal) pressEnter(t *testing.T) {
+	t.Helper()
+
+	// The last key was handled before its effect was shown, so this gap is certain and not a guess.
 	time.Sleep(pasteGap)
 	term.press(t, keyEnter)
+}
+
+// open presses key in connection mode and waits until the editor it opens, which starts with prompt, takes keys.
+func (term *terminal) open(t *testing.T, key, prompt string) {
+	t.Helper()
+
+	term.press(t, key)
+	term.waitFor(t, prompt)
+	term.waitFor(t, showCursor)
+}
+
+// waitForReply waits until the terminal shows reply as a text message from the server.
+func (term *terminal) waitForReply(t *testing.T, reply string) {
+	t.Helper()
+
+	term.waitFor(t, "<-")
+	term.waitFor(t, reply)
 }
