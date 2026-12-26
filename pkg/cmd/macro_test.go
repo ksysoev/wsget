@@ -194,3 +194,15 @@ func TestMacroDownload_FileName(t *testing.T) {
 		})
 	}
 }
+
+func TestRunMacroDownloadCommand_InvalidName(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "sub/..", "/"} {
+		t.Run(name, func(t *testing.T) {
+			configDir := t.TempDir()
+
+			err := runMacroDownloadCommand(context.Background(), &flags{configDir: configDir}, &name, []string{"http://localhost:9999"})
+			assert.EqualError(t, err, "macro file name is required")
+			assert.NoDirExists(t, filepath.Join(configDir, macroDir))
+		})
+	}
+}
