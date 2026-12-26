@@ -4,6 +4,8 @@ package keyboard
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -211,6 +213,118 @@ func TestParser_CommonKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		assert.Equal(t, []KeyEvent{press(tt.want)}, parseParts(xtermKeys, tt.in), "%q", tt.in)
+	}
+}
+
+// assertKeys checks the keys in what a terminal sends, cut in two at every place and one by one.
+func assertKeys(t *testing.T, want []KeyEvent, in string) {
+	t.Helper()
+
+	assert.Equal(t, want, parseParts(xtermKeys, strings.Split(in, "")...), "%q by character", in)
+
+	for i := range len(in) + 1 {
+		assert.Equal(t, want, parseParts(xtermKeys, in[:i], in[i:]), "%q cut after byte %d", in, i)
+	}
+}
+
+// TestParser_ExtendedForms checks what terminals add to the keys in the extended keyboard modes.
+func TestParser_ExtendedForms(t *testing.T) {
+	esc, ctrlC := press(KeyEsc), press(KeyCtrlC)
+
+	tests := []struct {
+		name string
+		in   string
+		want []KeyEvent
+	}{
+		{name: "Esc without modifiers", in: "\x1b[27u", want: []KeyEvent{esc}},
+		{name: "Esc with empty modifiers", in: "\x1b[27;u", want: []KeyEvent{esc}},
+		{name: "press", in: "\x1b[99;5:1u", want: []KeyEvent{ctrlC}},
+		{name: "repeat", in: "\x1b[99;5:2u", want: []KeyEvent{ctrlC}},
+		{name: "release", in: "\x1b[99;5:3u"},
+		{name: "press and release", in: "\x1b[99;5:1u\x1b[99;5:3ua", want: []KeyEvent{ctrlC, char('a')}},
+		{name: "release of Esc", in: "\x1b[27;1:3u"},
+		{name: "text of the key", in: "\x1b[99;5;3u", want: []KeyEvent{ctrlC}},
+		{name: "character with Shift", in: "\x1b[99:67;5u", want: []KeyEvent{ctrlC}},
+		{name: "Russian layout", in: "\x1b[1089::99;5u", want: []KeyEvent{ctrlC}},
+		{name: "Russian layout without the Latin key", in: "\x1b[1089;5u"},
+		{name: "Latin layout with another place of C", in: "\x1b[99::105;5u", want: []KeyEvent{ctrlC}},
+		{name: "capital letter of Caps Lock", in: "\x1b[27;5;67~", want: []KeyEvent{ctrlC}},
+		{name: "Backspace that sends BS", in: "\x1b[27;3;8~", want: []KeyEvent{press(KeyCtrlW)}},
+
+		{name: "Esc and Ctrl+C", in: "\x1b\x1b[27;5;99~", want: []KeyEvent{esc, ctrlC}},
+		{name: "Esc and Ctrl+Y", in: "\x1b\x1b[27;5;121~a", want: []KeyEvent{char('a')}},
+
+		{name: "Up with Num Lock", in: "\x1b[1;129A", want: []KeyEvent{press(KeyArrowUp)}},
+		{name: "repeated Left", in: "\x1b[1;1:2D", want: []KeyEvent{press(KeyArrowLeft)}},
+		{name: "released Left", in: "\x1b[1;1:3Da", want: []KeyEvent{char('a')}},
+		{name: "Delete with Caps Lock", in: "\x1b[3;65~", want: []KeyEvent{press(KeyDelete)}},
+		{name: "Alt+Left with Num Lock", in: "\x1b[1;131D", want: []KeyEvent{altLeft}},
+		{name: "repeated Alt+Right", in: "\x1b[1;3:2C", want: []KeyEvent{altRight}},
+		{name: "released Alt+Right", in: "\x1b[1;3:3Ca", want: []KeyEvent{char('a')}},
+		{name: "Alt+Delete with Caps Lock", in: "\x1b[3;67~", want: []KeyEvent{altDelete}},
+		{name: "Alt+Up with Num Lock", in: "\x1b[1;131Aa", want: []KeyEvent{char('a')}},
+		{name: "Ctrl+Up with Num Lock", in: "\x1b[1;133Aa", want: []KeyEvent{char('a')}},
+		{name: "not a number of an arrow", in: "\x1b[2;1Aa", want: []KeyEvent{char('a')}},
+		{name: "F13 with Num Lock", in: "\x1b[25;129~a", want: []KeyEvent{char('a')}},
+
+		{name: "no code", in: "\x1b[ua", want: []KeyEvent{char('a')}},
+		{name: "no Latin key", in: "\x1b[1089::;5ua", want: []KeyEvent{char('a')}},
+		{name: "code that is too big", in: "\x1b[99999999999;5ua", want: []KeyEvent{char('a')}},
+		{name: "modifiers that are too small", in: "\x1b[27;0ua", want: []KeyEvent{char('a')}},
+		{name: "modifiers that are not a number", in: "\x1b[99;<ua", want: []KeyEvent{char('a')}},
+		{name: "reply with the mode of the keyboard", in: "\x1b[?1ua", want: []KeyEvent{char('a')}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertKeys(t, tt.want, tt.in)
+		})
+	}
+}
+
+// TestParser_ExtendedKeys checks every shortcut in both forms and with the locks, and keys that have no use.
+func TestParser_ExtendedKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		want []KeyEvent
+		code int
+		mods int
+	}{
+		{name: "Esc", code: 27, mods: 1, want: []KeyEvent{press(KeyEsc)}},
+		{name: "Ctrl+B", code: 'b', mods: 5, want: []KeyEvent{press(KeyCtrlB)}},
+		{name: "Ctrl+C", code: 'c', mods: 5, want: []KeyEvent{press(KeyCtrlC)}},
+		{name: "Ctrl+D", code: 'd', mods: 5, want: []KeyEvent{press(KeyCtrlD)}},
+		{name: "Ctrl+L", code: 'l', mods: 5, want: []KeyEvent{press(KeyCtrlL)}},
+		{name: "Ctrl+R", code: 'r', mods: 5, want: []KeyEvent{press(KeyCtrlR)}},
+		{name: "Ctrl+S", code: 's', mods: 5, want: []KeyEvent{press(KeyCtrlS)}},
+		{name: "Ctrl+U", code: 'u', mods: 5, want: []KeyEvent{press(KeyCtrlU)}},
+		{name: "Ctrl+W", code: 'w', mods: 5, want: []KeyEvent{press(KeyCtrlW)}},
+		{name: "Alt+B", code: 'b', mods: 3, want: []KeyEvent{alt('b')}},
+		{name: "Alt+D", code: 'd', mods: 3, want: []KeyEvent{alt('d')}},
+		{name: "Alt+F", code: 'f', mods: 3, want: []KeyEvent{alt('f')}},
+		{name: "Alt+Backspace", code: 127, mods: 3, want: []KeyEvent{press(KeyCtrlW)}},
+
+		{name: "Ctrl+Y", code: 'y', mods: 5},
+		{name: "Ctrl+Shift+C", code: 'c', mods: 6},
+		{name: "Ctrl+Alt+C", code: 'c', mods: 7},
+		{name: "Super+C", code: 'c', mods: 9},
+		{name: "Alt+X", code: 'x', mods: 3},
+		{name: "Shift+Esc", code: 27, mods: 2},
+		{name: "Shift+Enter", code: '\r', mods: 2},
+	}
+
+	const capsLock, numLock = 64, 128
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The character after the key must not be lost.
+			want := append(slices.Clone(tt.want), char('A'))
+
+			for _, locks := range []int{0, capsLock, numLock, capsLock + numLock} {
+				assertKeys(t, want, fmt.Sprintf("\x1b[%d;%duA", tt.code, tt.mods+locks))
+				assertKeys(t, want, fmt.Sprintf("\x1b[27;%d;%d~A", tt.mods+locks, tt.code))
+			}
+		})
 	}
 }
 

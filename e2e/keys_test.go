@@ -22,6 +22,16 @@ const (
 	keyEscRight = "\x1b\x1b[C"
 )
 
+// What a terminal sends for keys while the kitty keyboard protocol or the modifyOtherKeys mode of xterm is on.
+const (
+	keyKittyEsc   = "\x1b[27u"
+	keyKittyCtrlC = "\x1b[99;5u"
+	keyKittyCtrlR = "\x1b[114;5u"
+	keyKittyCtrlS = "\x1b[115;5u"
+	keyKittyAltB  = "\x1b[98;3u"
+	keyXtermCtrlC = "\x1b[27;5;99~"
+)
+
 func TestKeys_AltShortcutsArriveTogether(t *testing.T) {
 	const words = 200
 
@@ -110,6 +120,9 @@ func TestKeys_UnusedKeysDoNothing(t *testing.T) {
 		{name: "Ctrl+Left", keys: "\x1b[1;5D"},
 		{name: "Alt with a character", keys: "\x1bx"},
 		{name: "Ctrl+Space", keys: "\x00"},
+		{name: "Ctrl+Shift+C in kitty", keys: "\x1b[99;6u"},
+		{name: "Ctrl+Y in xterm with modifyOtherKeys", keys: "\x1b[27;5;121~"},
+		{name: "released Ctrl+C in kitty", keys: "\x1b[99;5:3u"},
 		{name: "Home and End in tmux", keys: keyTmuxHome + keyTmuxEnd, moves: true},
 		{name: "Alt+Right", keys: keyEscRight, moves: true},
 	}
@@ -151,4 +164,65 @@ func TestKeys_UnusedKeysDoNothing(t *testing.T) {
 			assert.Equal(t, []message{text("abcAd"), text("HA")}, srv.messages())
 		})
 	}
+}
+
+// TestKeys_ExtendedCtrlCEndsSession presses Ctrl+C as a terminal sends it in an extended keyboard mode.
+func TestKeys_ExtendedCtrlCEndsSession(t *testing.T) {
+	forms := []struct {
+		name string
+		key  string
+	}{
+		{name: "kitty", key: keyKittyCtrlC},
+		{name: "kitty with Num Lock", key: "\x1b[99;133u"},
+		{name: "xterm", key: keyXtermCtrlC},
+	}
+
+	places := []struct {
+		leave func(t *testing.T, term *terminal)
+		name  string
+	}{
+		{name: "connection mode", leave: func(t *testing.T, term *terminal) {
+			t.Helper()
+			term.press(t, keyKittyEsc)
+			term.waitFor(t, hideCursor)
+		}},
+		{name: "request editor", leave: func(_ *testing.T, _ *terminal) {}},
+	}
+
+	for _, form := range forms {
+		for _, place := range places {
+			t.Run(form.name+" in "+place.name, func(t *testing.T) {
+				srv := startServer(t, silent)
+
+				term := startEditor(t, srv.url, xtermTerm)
+				place.leave(t, term)
+
+				term.assertUsable(t, term.quit(t, form.key))
+				assert.Empty(t, srv.messages())
+			})
+		}
+	}
+}
+
+func TestKeys_ExtendedShortcutsInEditorAndSearch(t *testing.T) {
+	srv := startServer(t, echo)
+
+	term := startEditor(t, srv.url, xtermTerm)
+
+	// Both keys close only the search, and the editor goes on.
+	for _, key := range []string{keyXtermCtrlC, keyKittyEsc} {
+		term.press(t, keyKittyCtrlR)
+		term.waitFor(t, "fuzzy> ")
+		term.waitFor(t, "No matches")
+		term.press(t, key)
+		term.waitFor(t, "\r\x1b[K\x1b[J")
+	}
+
+	term.press(t, "one two"+keyKittyAltB+"X")
+	term.waitFor(t, "X")
+	term.press(t, keyKittyCtrlS)
+	term.waitFor(t, "<-")
+
+	term.quit(t, keyKittyEsc)
+	assert.Equal(t, []message{text("one Xtwo")}, srv.messages())
 }
