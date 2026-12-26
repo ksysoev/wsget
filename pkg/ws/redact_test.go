@@ -192,6 +192,175 @@ func TestConnection_Connect_ShowsTypedSchemeInErrors(t *testing.T) {
 	}
 }
 
+func TestConnection_Connect_HidesPathAfterRedirect(t *testing.T) {
+	tests := []struct {
+		name     string
+		expected string
+		// urls are the addresses of the chain: each but the last redirects to the next one, and the last one fails.
+		urls []string
+	}{
+		{
+			name: "fragment dropped",
+			urls: []string{
+				"ws://example.com/en:SECRET#SECRET@example.org/feed",
+				"wss://example.com/en:SECRET",
+			},
+			expected: "wss://example.com/***",
+		},
+		{
+			name: "query string dropped",
+			urls: []string{
+				"ws://example.com/en:SECRET?SECRET@example.org/feed",
+				"wss://example.com/en:SECRET",
+			},
+			expected: "wss://example.com/***",
+		},
+		{
+			name: "relative address",
+			urls: []string{
+				"ws://example.com/en:SECRET#SECRET@example.org/feed",
+				"/en:SECRET/",
+			},
+			expected: "ws://example.com/***",
+		},
+		{
+			name: "@ only in the first of several",
+			urls: []string{
+				"ws://example.com/en:SECRET#SECRET@example.org/feed",
+				"ws://example.com/a",
+				"ws://example.net/b",
+			},
+			expected: "ws://example.net/***",
+		},
+		{
+			name: "@ only in the middle",
+			urls: []string{
+				"ws://example.com/a",
+				"ws://example.com/en:SECRET?SECRET@example.org/feed",
+				"ws://example.net/SECRET",
+			},
+			expected: "ws://example.net/***",
+		},
+		{
+			name: "@ in the path of the last address too",
+			urls: []string{
+				"ws://example.com/en:SECRET?SECRET@example.org/feed",
+				"ws://example.com/en:SECRET@SECRET",
+			},
+			expected: "ws://example.com/***",
+		},
+		{
+			name: "no @",
+			urls: []string{
+				"ws://example.com/a?t=SECRET#SECRET",
+				"ws://example.com/b",
+			},
+			expected: "ws://example.com/b",
+		},
+		{
+			name: "percent-encoded @",
+			urls: []string{
+				"ws://example.com/a?t=SECRET%40x#SECRET%40x",
+				"ws://example.com/b",
+			},
+			expected: "ws://example.com/b",
+		},
+		{
+			name: "@ only in the path of the last address",
+			urls: []string{
+				"ws://example.com/a",
+				"ws://example.com/SECRET@example.org/feed",
+			},
+			expected: "ws://example.com/***@example.org/feed",
+		},
+		{
+			name: "@ only in the path of the first address",
+			urls: []string{
+				"ws://example.com/pkg@1.0/feed",
+				"ws://example.com/b",
+			},
+			expected: "ws://example.com/b",
+		},
+		{
+			name: "empty path",
+			urls: []string{
+				"ws://example.com/a?t=SECRET@x",
+				"ws://example.net",
+			},
+			expected: "ws://example.net",
+		},
+		{
+			name: "only a slash",
+			urls: []string{
+				"ws://example.com/a#SECRET@x",
+				"ws://example.net/",
+			},
+			expected: "ws://example.net/",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn, err := New(tt.urls[0], nil)
+			require.NoError(t, err)
+
+			requests := 0
+
+			// The addresses do not exist: this answers in place of their servers.
+			conn.opts.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+
+				if requests == len(tt.urls) {
+					return nil, syscall.ECONNREFUSED
+				}
+
+				header := http.Header{"Location": {tt.urls[requests]}}
+
+				return &http.Response{StatusCode: http.StatusFound, Header: header, Body: http.NoBody, Request: req}, nil
+			})
+			conn.SetOnMessage(func(context.Context, []byte, bool) {})
+
+			err = conn.Connect(context.Background())
+			require.ErrorIs(t, err, syscall.ECONNREFUSED)
+			assert.ErrorContains(t, err, `Get "`+tt.expected+`": `+syscall.ECONNREFUSED.Error())
+			assert.NotContains(t, err.Error(), "SECRET")
+			assert.Equal(t, len(tt.urls), requests)
+		})
+	}
+}
+
+func TestConnection_Connect_AcceptsAtSignThroughRedirect(t *testing.T) {
+	urls := make(chan string, 2)
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urls <- r.URL.String()
+
+		if r.URL.Path == "/first" {
+			http.Redirect(w, r, "/last?email=c@d.com", http.StatusFound)
+
+			return
+		}
+
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}))
+	defer s.Close()
+
+	conn, err := New("ws://"+s.Listener.Addr().String()+"/first?email=a@b.com#a@b.com", nil)
+	require.NoError(t, err)
+
+	conn.SetOnMessage(func(context.Context, []byte, bool) {})
+
+	require.ErrorIs(t, conn.Connect(context.Background()), ErrNormalClosure)
+	require.Len(t, urls, 2)
+	assert.Equal(t, "/first?email=a@b.com", <-urls)
+	assert.Equal(t, "/last?email=c@d.com", <-urls)
+}
+
 func TestShownURL(t *testing.T) {
 	tests := []struct {
 		name     string

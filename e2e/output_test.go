@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -148,6 +151,175 @@ func TestOutputFile_KeptWhenConnectionFails(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "old capture\n", string(content))
+}
+
+// openStream opens a file the way a shell does for a redirection: with os.O_APPEND for >> and os.O_TRUNC for >.
+func openStream(t *testing.T, path string, mode int) *os.File {
+	t.Helper()
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|mode, 0o600)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+
+	return f
+}
+
+// runRedirected is runWsget with stdout and stderr redirected to files. A stream that is nil is not redirected.
+func runRedirected(t *testing.T, stdout, stderr *os.File, args ...string) result {
+	t.Helper()
+
+	p := newProcess(t, t.TempDir(), args...)
+	p.cmd.Stdout = &p.stdout
+	p.cmd.Stderr = &p.stderr
+
+	if stdout != nil {
+		p.cmd.Stdout = stdout
+	}
+
+	if stderr != nil {
+		p.cmd.Stderr = stderr
+	}
+
+	require.NoError(t, p.cmd.Start())
+	p.watch(t, p.cmd.Wait)
+
+	return p.wait(t)
+}
+
+// readOutput returns the content of an output file.
+func readOutput(t *testing.T, path string) string {
+	t.Helper()
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	return string(content)
+}
+
+func TestOutputFile_SameAsAppendedStdout(t *testing.T) {
+	const previous = "old log\n"
+
+	tests := []struct {
+		// output returns the path for -o that names the log.
+		output func(t *testing.T, log string) string
+		name   string
+	}{
+		{name: "dev stdout", output: func(*testing.T, string) string { return "/dev/stdout" }},
+		{name: "same path", output: func(_ *testing.T, log string) string { return log }},
+		{name: "symbolic link", output: func(t *testing.T, log string) string {
+			t.Helper()
+
+			link := filepath.Join(t.TempDir(), "link")
+			require.NoError(t, os.Symlink(log, link))
+
+			return link
+		}},
+		{name: "hard link", output: func(t *testing.T, log string) string {
+			t.Helper()
+
+			link := log + ".link"
+			require.NoError(t, os.Link(log, link))
+
+			return link
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, push(text("one"), text("two")))
+			log := writeOldOutput(t, previous)
+
+			res := runRedirected(t, openStream(t, log, os.O_APPEND), nil, srv.url, "-o", tt.output(t, log))
+
+			require.Equal(t, 0, res.exitCode, res.output())
+			assert.Equal(t, previous+"<-\none\none\n\n<-\ntwo\ntwo\n\n", readOutput(t, log))
+		})
+	}
+}
+
+func TestOutputFile_SameAsStdoutKeepsHandshake(t *testing.T) {
+	srv := startServer(t, push(text("one")))
+	path := writeOldOutput(t, "old log\n")
+
+	res := runRedirected(t, openStream(t, path, os.O_TRUNC), nil, srv.url, "-v", "-o", "/dev/stdout")
+
+	require.Equal(t, 0, res.exitCode, res.output())
+
+	content := readOutput(t, path)
+	assert.True(t, strings.HasPrefix(content, "> GET "), content)
+	assert.Contains(t, content, "101 Switching Protocols")
+	assert.Contains(t, content, "<-\none\none\n\n")
+	assert.NotContains(t, content, "\x00")
+}
+
+func TestOutputFile_SameAsStdoutHoldsEveryMessage(t *testing.T) {
+	const count = 200
+
+	msgs := make([]message, 0, count)
+
+	var want strings.Builder
+
+	for i := range count {
+		data := fmt.Sprintf("message %d", i)
+		msgs = append(msgs, text(data))
+		want.WriteString("<-\n" + data + "\n" + data + "\n\n")
+	}
+
+	srv := startServer(t, push(msgs...))
+	path := filepath.Join(t.TempDir(), "log")
+
+	res := runRedirected(t, openStream(t, path, os.O_TRUNC), nil, srv.url, "-o", "/dev/stdout")
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, want.String(), readOutput(t, path))
+
+	piped := runWsget(t, srv.url, "-o", "/dev/stdout")
+	assert.Equal(t, want.String(), piped.stdout, "a file must hold the same as a pipe")
+}
+
+func TestOutputFile_SameAsStderr(t *testing.T) {
+	tests := []struct {
+		name     string
+		ending   string
+		code     websocket.StatusCode
+		exitCode int
+	}{
+		{name: "notice", code: websocket.StatusNormalClosure, ending: closeNotice},
+		{name: "error", code: websocket.StatusInternalError, ending: "Error: ", exitCode: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, func(ctx context.Context, s *server, c *websocket.Conn) {
+				if err := c.Write(ctx, websocket.MessageText, []byte("one")); err != nil {
+					return
+				}
+
+				closeWith(tt.code)(ctx, s, c)
+			})
+			log := writeOldOutput(t, "old log\n")
+
+			res := runRedirected(t, nil, openStream(t, log, os.O_APPEND), srv.url, "-o", "/dev/stderr")
+
+			require.Equal(t, tt.exitCode, res.exitCode, res.output())
+			assert.Equal(t, "<-\none\n", res.stdout)
+
+			content := readOutput(t, log)
+			assert.True(t, strings.HasPrefix(content, "old log\none\n\n"+tt.ending), content)
+		})
+	}
+}
+
+func TestOutputFile_EmptiedWhenStdoutIsAnotherFile(t *testing.T) {
+	srv := startServer(t, push(text("one")))
+	log := writeOldOutput(t, "old log\n")
+	path := writeOldOutput(t, strings.Repeat("old capture\n", 100))
+
+	res := runRedirected(t, openStream(t, log, os.O_APPEND), nil, srv.url, "-o", path)
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, "old log\n<-\none\n", readOutput(t, log))
+	assert.Equal(t, "one\n\n", readOutput(t, path))
 }
 
 // limitAccess changes the mode of an output file to one that refuses the user some access.
