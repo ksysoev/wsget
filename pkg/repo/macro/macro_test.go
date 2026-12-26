@@ -594,3 +594,44 @@ func TestMacro_LoadMacroForDomain_HostMatching(t *testing.T) {
 		})
 	}
 }
+
+func TestRepo_FindDuplicate(t *testing.T) {
+	tests := []struct {
+		name    string
+		want    string
+		domains []string
+		other   []string
+		macros  []string
+	}{
+		{name: "same domain", domains: []string{"example.com"}, other: []string{"example.com"}, macros: []string{"b"}, want: "b"},
+		{name: "first name in order", domains: []string{"example.com"}, other: []string{"example.com"}, macros: []string{"c", "b", "a"}, want: "a"},
+		{name: "other macro", domains: []string{"example.com"}, other: []string{"example.com"}, macros: []string{"d"}},
+		{name: "subdomain", domains: []string{"api.example.com"}, other: []string{"example.com"}, macros: []string{"a"}, want: "a"},
+		{name: "parent domain", domains: []string{"example.com"}, other: []string{"api.example.com"}, macros: []string{"a"}, want: "a"},
+		{name: "leading dot", domains: []string{".example.com"}, other: []string{"example.com"}, macros: []string{"a"}, want: "a"},
+		{name: "leading dot and a subdomain", domains: []string{"api.example.com"}, other: []string{".example.com"}, macros: []string{"a"}, want: "a"},
+		{name: "one domain of many", domains: []string{"a.com", "b.com"}, other: []string{"c.com", "b.com"}, macros: []string{"a"}, want: "a"},
+		{name: "unrelated domain", domains: []string{"example.com"}, other: []string{"example.org"}, macros: []string{"a"}},
+		{name: "domain with the same ending", domains: []string{"example.com"}, other: []string{"notexample.com"}, macros: []string{"a"}},
+		{name: "sibling subdomains", domains: []string{"a.example.com"}, other: []string{"b.example.com"}, macros: []string{"a"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, other := New(tt.domains), New(tt.other)
+
+			for _, name := range []string{"a", "b", "c"} {
+				require.NoError(t, repo.AddCommands(name, []string{"exit"}))
+			}
+
+			for _, name := range tt.macros {
+				require.NoError(t, other.AddCommands(name, []string{"exit"}))
+			}
+
+			got, ok := repo.findDuplicate(other)
+
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want != "", ok)
+		})
+	}
+}

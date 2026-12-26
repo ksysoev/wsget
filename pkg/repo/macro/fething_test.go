@@ -523,3 +523,95 @@ func TestSaveConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestDownload_DuplicateMacro(t *testing.T) {
+	const (
+		downloaded   = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+		otherMacro   = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  other: [\"exit\"]\n"
+		otherDomain  = "version: 1\ndomains: [\"example.org\"]\nmacro:\n  test: [\"exit\"]\n"
+		duplicateErr = `fail to save macro: macro "test" is already defined for the same domain in file `
+	)
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, downloaded)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	tests := []struct {
+		files       map[string]string
+		name        string
+		expectedErr string
+	}{
+		{name: "yaml file", files: map[string]string{"one.yaml": downloaded}, expectedErr: duplicateErr + `"one.yaml"`},
+		{name: "yml file", files: map[string]string{"one.yml": downloaded}, expectedErr: duplicateErr + `"one.yml"`},
+		{
+			name:        "replaced file does not hide another one",
+			files:       map[string]string{"macro.yaml": otherMacro, "one.yaml": downloaded},
+			expectedErr: duplicateErr + `"one.yaml"`,
+		},
+		{
+			name:        "broken file does not hide another one",
+			files:       map[string]string{"broken.yaml": "broken", "one.yaml": downloaded},
+			expectedErr: duplicateErr + `"one.yaml"`,
+		},
+		{name: "replaced file", files: map[string]string{"macro.yaml": downloaded}},
+		{name: "broken replaced file", files: map[string]string{"macro.yaml": "broken"}},
+		{name: "other macro", files: map[string]string{"one.yaml": otherMacro}},
+		{name: "other domain", files: map[string]string{"one.yaml": otherDomain}},
+		{name: "file that sessions ignore", files: map[string]string{"one.yaml.bak": downloaded}},
+		{name: "broken file", files: map[string]string{"one.yaml": "broken"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "macro.yaml")
+
+			for name, content := range tt.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+			}
+
+			err := Download(context.Background(), path, httpServ.URL)
+
+			if tt.expectedErr == "" {
+				require.NoError(t, err)
+
+				saved, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(saved), "source: "+httpServ.URL)
+
+				return
+			}
+
+			require.EqualError(t, err, tt.expectedErr)
+
+			// An existing file at the path keeps its content.
+			if content, ok := tt.files["macro.yaml"]; ok {
+				saved, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, content, string(saved))
+			} else {
+				assert.NoFileExists(t, path)
+			}
+		})
+	}
+}
+
+func TestDownload_ReplacesFileWithOtherCase(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "macro.yaml"), []byte(validConfig), 0o600))
+
+	path := filepath.Join(dir, "MACRO.yaml")
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("the file system is case-sensitive")
+	}
+
+	assert.NoError(t, Download(context.Background(), path, httpServ.URL))
+}
