@@ -255,6 +255,10 @@ func (c *Connection) handleResponses(ctx context.Context, ws *websocket.Conn) er
 		}
 	}
 
+	// Reading with a cancelled context closes the connection at once. The same is done here, where ctx was cancelled
+	// between two reads: Close would wait seconds for the answer of a server that only sends.
+	_ = ws.CloseNow()
+
 	return nil
 }
 

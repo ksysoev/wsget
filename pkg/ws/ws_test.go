@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -1279,4 +1280,37 @@ func TestConnection_Outbound_ContextCancelledWhileRunning(t *testing.T) {
 			assert.ErrorIs(t, run(ctx, conn), context.Canceled)
 		})
 	}
+}
+
+func TestConnection_CancelledWhileMessageIsHandled(t *testing.T) {
+	// The server only sends, so it never answers a closing handshake.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = c.CloseNow() }()
+
+		var writeErr error
+		for writeErr == nil {
+			writeErr = c.Write(r.Context(), websocket.MessageText, []byte("hello"))
+		}
+	}))
+	defer server.Close()
+
+	conn, err := New("ws"+strings.TrimPrefix(server.URL, "http"), &Options{})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	conn.SetOnMessage(func(context.Context, []byte, bool) { cancel() })
+
+	require.NoError(t, conn.Connect(ctx))
+
+	begun := time.Now()
+	_ = conn.Close()
+
+	assert.Less(t, time.Since(begun), 2*time.Second)
 }
