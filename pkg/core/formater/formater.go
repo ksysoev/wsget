@@ -17,9 +17,10 @@ type Format struct {
 }
 
 // NewFormat creates a new instance of Format struct.
-func NewFormat() *Format {
+// escapeControls tells that FormatMessage escapes the control characters of plain text, for output to a terminal.
+func NewFormat(escapeControls bool) *Format {
 	return &Format{
-		text: NewTextFormat(),
+		text: NewTextFormat(escapeControls),
 		json: NewJSONFormat(),
 	}
 }
