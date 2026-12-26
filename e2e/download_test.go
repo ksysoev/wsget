@@ -3,13 +3,16 @@
 package e2e
 
 import (
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -143,6 +146,53 @@ func TestDownload_KeepsURLSecretsFromRedirectTarget(t *testing.T) {
 	assertSuccess(t, res, "")
 	assert.FileExists(t, macroPath(configDir, "greet.yaml"))
 	assert.NotContains(t, <-headers, "Referer")
+}
+
+func TestDownload_RefusesRedirectFromHTTPSToHTTP(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("on macOS, Go ignores SSL_CERT_FILE before 1.27, so wsget cannot trust the local https server")
+	}
+
+	var insecureRequests atomic.Int32
+
+	target := serveHTTP(t, func(w http.ResponseWriter, _ *http.Request) {
+		insecureRequests.Add(1)
+
+		_, _ = io.WriteString(w, macroFile(serverDomain, "greet", "send hello"))
+	})
+	host := strings.TrimPrefix(target, "http://")
+
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://alice:PASSWORD@"+host+"/greet.yaml?token=SECRET", http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+
+	certFile := filepath.Join(t.TempDir(), "cert.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secure.Certificate().Raw})
+	require.NoError(t, os.WriteFile(certFile, cert, 0o600))
+	t.Setenv("SSL_CERT_FILE", certFile)
+
+	configDir := t.TempDir()
+	url := secure.URL + "/greet.yaml?token=SECRET"
+
+	res := runWsgetIn(t, configDir, "download", url, "-n", "greet.yaml")
+
+	assertFailure(t, res, `Get "`+target+`/greet.yaml": refused a redirect that leads from https to http`)
+	assert.NotContains(t, res.stderr, "alice")
+	assert.NotContains(t, res.stderr, "PASSWORD")
+	assert.NotContains(t, res.stderr, "SECRET")
+	assertNoFiles(t, configDir)
+
+	path := macroPath(configDir, "greet.yaml")
+	existing := macroFile(serverDomain, "greet", "send old")
+	require.NoError(t, os.WriteFile(path, []byte(existing), 0o600))
+
+	assertFailure(t, runWsgetIn(t, configDir, "download", url, "-n", "greet.yaml"), "from https to http")
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, existing, string(saved))
+	assert.Zero(t, insecureRequests.Load())
 }
 
 func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {

@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -382,6 +384,108 @@ func TestDownload_KeepsURLSecretsFromRedirectTargets(t *testing.T) {
 	assert.Equal(t, request{url: "/first.yaml?token=SECRET", hasAuth: true}, <-requests)
 	assert.Equal(t, request{url: "/middle.yaml?signature=SECRET"}, <-requests)
 	assert.Equal(t, request{url: "/last.yaml"}, <-requests)
+}
+
+func TestDownload_RedirectSchemes(t *testing.T) {
+	const (
+		validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+		oldConfig   = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  old: [\"exit\"]\n"
+	)
+
+	tests := []struct {
+		name string
+		// schemes are the schemes of the servers in the order they redirect to each other. The last one has the file.
+		schemes []string
+		// requests is the number of servers that must get a request.
+		requests int
+		refused  bool
+	}{
+		{name: "http without a redirect", schemes: []string{"http"}, requests: 1},
+		{name: "https to https", schemes: []string{"https", "https"}, requests: 2},
+		{name: "http to http", schemes: []string{"http", "http"}, requests: 2},
+		{name: "http to https", schemes: []string{"http", "https"}, requests: 2},
+		{name: "https to http", schemes: []string{"https", "http"}, requests: 1, refused: true},
+		{name: "https to https to http", schemes: []string{"https", "https", "http"}, requests: 2, refused: true},
+		{name: "http to https to http", schemes: []string{"http", "https", "http"}, requests: 2, refused: true},
+		{name: "https to http to https", schemes: []string{"https", "http", "https"}, requests: 1, refused: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+
+			handler := func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+
+				_, _ = io.WriteString(w, validConfig)
+			}
+
+			var target string
+
+			// The servers start from the last one, because each needs the address of the next.
+			for _, scheme := range slices.Backward(tt.schemes) {
+				httpServ := httptest.NewUnstartedServer(http.HandlerFunc(handler))
+				if scheme == "https" {
+					httpServ.StartTLS()
+					trustServer(t, httpServ)
+				} else {
+					httpServ.Start()
+				}
+
+				t.Cleanup(httpServ.Close)
+
+				location := scheme + "://alice:PASSWORD@" + httpServ.Listener.Addr().String() + "/macro.yaml?token=SECRET"
+				target = location
+
+				handler = func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+
+					http.Redirect(w, r, location, http.StatusFound)
+				}
+			}
+
+			dir := t.TempDir()
+			newPath := filepath.Join(dir, "new.yaml")
+
+			err := Download(context.Background(), newPath, target)
+
+			assert.EqualValues(t, tt.requests, requests.Load())
+
+			if !tt.refused {
+				require.NoError(t, err)
+				assert.FileExists(t, newPath)
+
+				return
+			}
+
+			require.ErrorIs(t, err, errInsecureRedirect)
+			assert.ErrorContains(t, err, "from https to http")
+			assert.NotContains(t, err.Error(), "alice")
+			assert.NotContains(t, err.Error(), "PASSWORD")
+			assert.NotContains(t, err.Error(), "SECRET")
+			assert.NoFileExists(t, newPath)
+
+			oldPath := filepath.Join(dir, "old.yaml")
+			require.NoError(t, os.WriteFile(oldPath, []byte(oldConfig), 0o600))
+
+			require.ErrorIs(t, Download(context.Background(), oldPath, target), errInsecureRedirect)
+
+			saved, err := os.ReadFile(oldPath)
+			require.NoError(t, err)
+			assert.Equal(t, oldConfig, string(saved))
+		})
+	}
+}
+
+// trustServer makes the default HTTP transport, which downloads use, accept the certificate of httpServ until the test ends.
+// All servers of httptest have the same certificate. The test must not run in parallel with others.
+func trustServer(t *testing.T, httpServ *httptest.Server) {
+	t.Helper()
+
+	original := http.DefaultTransport
+	http.DefaultTransport = httpServ.Client().Transport
+
+	t.Cleanup(func() { http.DefaultTransport = original })
 }
 
 func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
