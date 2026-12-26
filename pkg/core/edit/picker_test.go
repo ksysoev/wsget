@@ -920,6 +920,20 @@ func TestFuzzyPicker_LinesFitInTerminalRow(t *testing.T) {
 			wantQuery: "...789",
 		},
 		{
+			name:      "control character",
+			query:     "ab",
+			key:       core.KeyEvent{Rune: '\u009b'},
+			width:     40,
+			wantQuery: `fuzzy> ab\u009b`,
+		},
+		{
+			name:      "control character that does not fit",
+			query:     "\u0080" + longQuery[:25],
+			key:       core.KeyEvent{Rune: '\u009f'},
+			width:     40,
+			wantQuery: `fuzzy> ...23456789012345678901234\u009f`,
+		},
+		{
 			name:      "no matches in a narrow terminal",
 			query:     "ab",
 			key:       core.KeyEvent{Rune: 'c'},
@@ -945,6 +959,7 @@ func TestFuzzyPicker_LinesFitInTerminalRow(t *testing.T) {
 			assert.False(t, done)
 			assert.Contains(t, output.String(), "A\r"+tt.wantQuery)
 			assert.NotContains(t, output.String(), "\t")
+			assert.NotContains(t, output.String(), "\u009b")
 
 			lines := strings.FieldsFunc(codes.ReplaceAllString(output.String(), ""), func(r rune) bool {
 				return r == '\n' || r == '\r'

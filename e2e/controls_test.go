@@ -142,6 +142,33 @@ func TestControls_VerboseResponse(t *testing.T) {
 	assert.Contains(t, res.stdout, "< X-Note: a\u009b2J\n")
 }
 
+func TestControls_EscapedInEditor(t *testing.T) {
+	const raw = "a" + clearScreen + "b\u009b2Jc"
+
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	writeMacro(t, configDir, "draft.yaml", macroFile(serverDomain, "draft", `"edit a\e[2Jb\u009b2Jc"`))
+
+	term := startEditorIn(t, configDir, srv.url)
+	term.leaveEditor(t)
+	term.open(t, keyColon, commandPrompt)
+	term.submit(t, "draft")
+	term.waitFor(t, `a\u001b[2Jb\u009b2Jc`)
+
+	// One key goes over the whole escape: to the "c" and over "J", "2" and U+009B.
+	term.press(t, strings.Repeat("\x1b[D", 4))
+	term.waitFor(t, "\r\x1b[11C")
+
+	term.pressEnter(t)
+	term.waitForReply(t, `a\u001b[2Jb\u009b2Jc`)
+	term.quit(t, keyEsc)
+
+	assert.Equal(t, []message{text(raw)}, srv.messages())
+	assert.NotContains(t, term.stdout.String(), clearScreen)
+	assert.NotContains(t, term.stdout.String(), "\u009b")
+}
+
 // assertErrorControls checks how the command error of wsget with args is printed: escaped in a terminal and raw in a
 // pipe. In both the exit code is 1, and the error and the usage text are printed once.
 func assertErrorControls(t *testing.T, configDir, raw, escaped string, args ...string) {

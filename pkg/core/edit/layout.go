@@ -2,7 +2,10 @@ package edit
 
 import (
 	"fmt"
+	"slices"
 	"unicode"
+
+	"github.com/ksysoev/wsget/pkg/terminal"
 )
 
 const (
@@ -26,7 +29,36 @@ type cell struct {
 	isJoined bool
 }
 
-// layout tells where a terminal shows the characters of a text.
+// shown returns the characters of the text from the position from up to the position to as the screen shows them:
+// control characters are visible escapes, so that they have no effect on the terminal. Newlines and tabs stay,
+// and a carriage return before a newline is left out. The result may share the memory of the text.
+func shown(text []rune, from, to int) []rune {
+	if !slices.ContainsFunc(text[from:to], isEscaped) {
+		return text[from:to]
+	}
+
+	output := make([]rune, 0, to-from)
+
+	for i := from; i < to; i++ {
+		switch r := text[i]; {
+		case !isEscaped(r):
+			output = append(output, r)
+		case r == '\r' && i+1 < len(text) && text[i+1] == NewLine:
+		default:
+			output = append(output, []rune(terminal.EscapeControls(string(r)))...)
+		}
+	}
+
+	return output
+}
+
+// isEscaped reports whether r is a control character that is shown as an escape, or not at all.
+func isEscaped(r rune) bool {
+	return r != NewLine && r != tab && unicode.IsControl(r)
+}
+
+// layout tells where a terminal shows the characters of a text. An escape takes the place of several characters,
+// so end, advance, rowOf and rowStart work with what the function shown returns.
 type layout struct {
 	// columns is the width of the terminal, or 0 if it is unknown. Then only line breaks start a new row.
 	columns int
@@ -36,9 +68,18 @@ type layout struct {
 	start int
 }
 
+// cellOf returns the cell where the character of the text at pos starts, or the one after the text if pos is its length.
+func (l layout) cellOf(text []rune, pos int) cell {
+	return l.end(shown(text, 0, pos))
+}
+
 // end returns the cell after the text. After a full row, it is the first cell of the next one.
 func (l layout) end(text []rune) cell {
-	at := cell{column: l.start}
+	return l.advanceAll(cell{column: l.start}, text)
+}
+
+// advanceAll returns the cell after the text, if it is written at the given cell.
+func (l layout) advanceAll(at cell, text []rune) cell {
 	for _, r := range text {
 		at = l.advance(at, r)
 	}
@@ -54,8 +95,6 @@ func (l layout) advance(at cell, r rune) cell {
 	switch r {
 	case NewLine:
 		return cell{row: at.row + 1}
-	case '\r':
-		return cell{row: at.row}
 	case tab:
 		at.column += tabWidth - at.column%tabWidth
 
@@ -96,7 +135,7 @@ func (l layout) rowOf(text []rune, pos int, at cell) int {
 	switch {
 	case isCombining(text, pos):
 		// It is in the cell of the character before it, which may have filled its row.
-		if at.column == 0 && at.row > 0 && text[pos-1] != NewLine && text[pos-1] != '\r' {
+		if at.column == 0 && at.row > 0 && text[pos-1] != NewLine {
 			return at.row - 1
 		}
 	case !movesCursor(text[pos]) && l.isTooWide(at, cellWidth(text[pos])):
@@ -123,7 +162,7 @@ func (l layout) rowStart(text []rune, row int) int {
 
 // fits reports whether all rows of the text fit on the screen.
 func (l layout) fits(text []rune) bool {
-	return l.rows == 0 || l.end(text).row < l.rows
+	return l.rows == 0 || l.cellOf(text, len(text)).row < l.rows
 }
 
 // scroll returns the first visible row of a text that ends in the row last, with the cursor in the given row.
@@ -202,7 +241,7 @@ func isCombining(text []rune, pos int) bool {
 // movesCursor reports whether r only moves the cursor. After a full row, a terminal does not go on
 // in the next one before it.
 func movesCursor(r rune) bool {
-	return r == NewLine || r == tab || r == '\r'
+	return r == NewLine || r == tab
 }
 
 // moveCursor returns the codes that move the cursor from one cell to another. Both rows must be on the screen.

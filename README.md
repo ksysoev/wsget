@@ -62,6 +62,8 @@ If the server redirects the handshake to another host or port, or from `wss` to 
 
 A message can hold control characters that act on a terminal, for example to clear the screen or to change the color of the text. On a terminal, wsget shows them as visible escapes, such as `\u001b`, so they have no effect. This covers messages, the reason the server gives for closing the connection, the output of `-v`, and the error printed when wsget fails, for example when `wsget download` does. Newlines and tabs stay as they are.
 
+The editors do the same with the text you edit, for example when a macro from someone else opens it with `edit`, and so does the query line of the fuzzy search. Only the display changes: an escape counts as one character for the cursor and for deleting, and the request is sent with the original characters.
+
 When the output goes to a pipe or a file, plain text stays exactly as the server sent it, and errors are not escaped either. In JSON messages the characters U+007F to U+009F are escaped there too, which does not change the meaning. This does not apply to the file written with `-o`, where all these characters stay as they are. Only when `-o` writes to a terminal, for example with `-o /dev/tty`, are they shown as visible escapes there too.
 
 ## CI / Headless Usage
@@ -274,10 +276,6 @@ macro:
           }
         - wait 2
 ```
-
-### Macros presets
-
-- [Deriv API](https://github.com/ksysoev/wsget-deriv-api)
 
 ## License
 

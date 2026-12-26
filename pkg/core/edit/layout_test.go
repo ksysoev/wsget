@@ -237,6 +237,8 @@ func showContent(t *testing.T, columns int, prompt string, text []rune, pos int)
 	want.write(above + "\n" + prompt)
 
 	l := layout{columns: columns, start: len(prompt)}
+	pos = len(shown(text, 0, pos))
+	text = shown(text, 0, len(text))
 
 	moveTo := func(pos int) {
 		at := l.end(text[:pos])
@@ -255,6 +257,85 @@ func showContent(t *testing.T, columns int, prompt string, text []rune, pos int)
 	moveTo(pos)
 
 	return want
+}
+
+func TestShown(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{name: "empty"},
+		{name: "no control characters", text: "a é 你\t\nb", want: "a é 你\t\nb"},
+		{name: "ESC sequence", text: "a\x1b[2Jb", want: `a\u001b[2Jb`},
+		{name: "ends of the ranges", text: "\x00\x1f\x7f\u0080\u009f\u00a0", want: `\u0000\u001f\u007f\u0080\u009f` + "\u00a0"},
+		{name: "carriage return before a newline", text: "a\r\nb", want: "a\nb"},
+		{name: "carriage return on its own", text: "a\rb\r", want: `a\u000db\u000d`},
+		{name: "two carriage returns", text: "\r\r\n", want: `\u000d` + "\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := []rune(tt.text)
+			assert.Equal(t, tt.want, string(shown(text, 0, len(text))))
+			assert.Equal(t, tt.text, string(text), "the text must not change")
+		})
+	}
+}
+
+func TestShown_CarriageReturnAtEndOfPart(t *testing.T) {
+	text := []rune("a\r\nb\rc")
+
+	assert.Equal(t, "a", string(shown(text, 0, 2)))
+	assert.Equal(t, `b\u000d`, string(shown(text, 3, 5)))
+}
+
+func TestContent_ControlCharacterIsOneSymbol(t *testing.T) {
+	for _, columns := range []int{0, 5, 40} {
+		t.Run(fmt.Sprintf("%d columns", columns), func(t *testing.T) {
+			c := newWrappedContent(columns, "")
+			s := newScreen(t, max(columns, 5))
+
+			if columns == 0 {
+				s = newScreen(t, 100)
+			}
+
+			l := layout{columns: columns}
+			check := func(text, wantShown string, before string) {
+				t.Helper()
+				assert.Equal(t, text, c.String())
+				assert.Equal(t, wantShown, strings.ReplaceAll(strings.TrimPrefix(s.String(), above+"\n"), "\n", ""))
+
+				at := l.end([]rune(before))
+				assert.Equal(t, []int{at.row + 1, at.column}, []int{s.row, s.column})
+			}
+
+			s.write(above + "\n")
+			s.write(c.ReplaceText("a\x1b\u009bb"))
+			check("a\x1b\u009bb", `a\u001b\u009bb`, `a\u001b\u009bb`)
+
+			s.write(c.MovePositionLeft())
+			s.write(c.MovePositionLeft())
+			check("a\x1b\u009bb", `a\u001b\u009bb`, `a\u001b`)
+
+			s.write(c.RemovePrevSymbol())
+			check("a\u009bb", `a\u009bb`, `a`)
+
+			s.write(c.MovePositionRight())
+			check("a\u009bb", `a\u009bb`, `a\u009b`)
+
+			s.write(c.MovePositionLeft())
+			s.write(c.RemoveNextSymbol())
+			check("ab", `ab`, `a`)
+
+			s.write(c.InsertSymbol('\x00'))
+			check("a\x00b", `a\u0000b`, `a\u0000`)
+
+			s.write(c.Clear())
+			assert.Equal(t, above, s.String())
+			assert.Equal(t, []int{1, 0}, []int{s.row, s.column})
+		})
+	}
 }
 
 func TestLayout_End(t *testing.T) {
@@ -279,6 +360,12 @@ func TestLayout_End(t *testing.T) {
 		{name: "skin tone", text: "👍🏽", l: layout{columns: 5}, want: cell{column: 2}},
 		{name: "joined emoji", text: "👨\u200d👩\u200d👧a", l: layout{columns: 5}, want: cell{column: 3}},
 		{name: "carriage return", text: "abc\r\nd", l: layout{columns: 5}, want: cell{row: 1, column: 1}},
+		{name: "full row, a carriage return and a newline", text: "abcde\r\n", l: layout{columns: 5}, want: cell{row: 2}},
+		{name: "escape", text: "a\x1b", l: layout{columns: 10}, want: cell{column: 7}},
+		{name: "escape fills the row", text: "a\x1b", l: layout{columns: 7}, want: cell{row: 1}},
+		{name: "escape wraps", text: "abc\x1b", l: layout{columns: 5}, want: cell{row: 1, column: 4}},
+		{name: "escape in several rows", text: "\x1b", l: layout{columns: 2}, want: cell{row: 3}},
+		{name: "carriage return on its own", text: "abc\rd", l: layout{columns: 20}, want: cell{column: 10}},
 		{name: "tab", text: "a\tb", l: layout{columns: 20}, want: cell{column: 9}},
 		{name: "tab stops in the last column", text: "a\t", l: layout{columns: 5}, want: cell{column: 4}},
 		{name: "wide character in one column", text: "你", l: layout{columns: 1}, want: cell{row: 1}},
@@ -286,7 +373,7 @@ func TestLayout_End(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.l.end([]rune(tt.text)))
+			assert.Equal(t, tt.want, tt.l.cellOf([]rune(tt.text), utf8.RuneCountInString(tt.text)))
 		})
 	}
 }
@@ -506,10 +593,12 @@ func TestContent_ScreenShowsText(t *testing.T) {
 	const changes = 400
 
 	symbols := map[string][]rune{
-		"latin": []rune("ab c."),
-		"lines": []rune("abcdefg \n"),
-		"emoji": []rune("a👨\u200d\u200d👧\n"),
-		"mixed": []rune("ab你好 é\u0301\t\n"),
+		"latin":             []rune("ab c."),
+		"lines":             []rune("abcdefg \n"),
+		"emoji":             []rune("a👨\u200d\u200d👧\n"),
+		"mixed":             []rune("ab你好 é\u0301\t\n"),
+		"controls":          []rune("ab \x1b\u009b\r\r\n\n\t"),
+		"controls and wide": []rune("a你\u0301\u200d👧\x00\r\n"),
 	}
 
 	for name, alphabet := range symbols {
@@ -568,7 +657,7 @@ func TestContent_ScreenShowsText(t *testing.T) {
 						s.write(output)
 
 						want := showContent(t, columns, prompt, c.text, c.pos)
-						want.showOnly(c.view.top, c.layout().end(c.text).row+1, height)
+						want.showOnly(c.view.top, c.layout().cellOf(c.text, len(c.text)).row+1, height)
 
 						context := fmt.Sprintf("%s of %q at %d wrote %q", op.name, before, pos, output)
 
