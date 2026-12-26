@@ -24,7 +24,10 @@ type HistoryRepo interface {
 const (
 	PastingTimingThresholdInMicrosec = 250
 	MacOSDeleteKey                   = 127
-	Bell                             = "\a"
+	// lineEndingGap is the longest time between the carriage return and the line feed of one pasted line ending.
+	// Nobody presses Enter and then Ctrl+J that fast.
+	lineEndingGap = 50 * time.Millisecond
+	Bell          = "\a"
 )
 
 type Option func(*Editor)
@@ -46,6 +49,8 @@ type Editor struct {
 	bufferLoaded string
 	isSingleLine bool
 	savesDrafts  bool
+	// enterAddedLine tells that the last key was an Enter that added a line break.
+	enterAddedLine bool
 }
 
 // NewEditor initializes a new instance of Editor for text editing tasks.
@@ -146,6 +151,9 @@ func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err 
 // It returns a boolean next indicating whether to continue processing, a string res for the result, and an error if any.
 // It returns an error if the operation is interrupted or invalid input occurs.
 func (ed *Editor) handleKey(e core.KeyEvent) (next bool, res string, err error) {
+	endsLineEnding := ed.enterAddedLine && time.Since(ed.prevPressedTime) < lineEndingGap
+	ed.enterAddedLine = false
+
 	isPasting := ed.isPasting()
 
 	// Redrawing a long text takes time, which must not count as a pause between the keys.
@@ -174,6 +182,13 @@ func (ed *Editor) handleKey(e core.KeyEvent) (next bool, res string, err error) 
 	case core.KeyEnter:
 		if ed.newLineOrDone(isPasting) {
 			return false, ed.done(), nil
+		}
+
+		ed.enterAddedLine = true
+	case core.KeyCtrlJ:
+		// Windows line endings are a carriage return, which arrives as Enter, and a line feed: one line break together.
+		if !ed.isSingleLine && !endsLineEnding {
+			_, _ = fmt.Fprint(ed.output, ed.content.InsertSymbol('\n'))
 		}
 	case core.KeyBackspace, MacOSDeleteKey:
 		_, _ = fmt.Fprint(ed.output, ed.content.RemovePrevSymbol())

@@ -688,11 +688,13 @@ func TestFuzzyPicker_Pick_IgnoreNewline(t *testing.T) {
 	mockHistory.On("FuzzySearch", "").Return([]history.FuzzyMatch{})
 
 	picker := NewFuzzyPicker(output, mockHistory)
-	input := make(chan core.KeyEvent, 2)
+	input := make(chan core.KeyEvent, 3)
 	picker.SetInput(input)
 
 	// Newline should be ignored in query
 	input <- core.KeyEvent{Key: 0, Rune: '\n'}
+
+	input <- core.KeyEvent{Key: core.KeyCtrlJ}
 
 	input <- core.KeyEvent{Key: core.KeyEnter}
 

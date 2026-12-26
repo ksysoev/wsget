@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/ksysoev/wsget/pkg/repo/history"
@@ -461,6 +462,76 @@ func TestNewLineOrDone(t *testing.T) {
 
 			assert.Equal(t, tt.expectedIsDone, isDone)
 			assert.Equal(t, tt.expectedOutput, output.String())
+		})
+	}
+}
+
+func TestEditorHandleKey_LineFeed(t *testing.T) {
+	const (
+		pasted = 0
+		soon   = 10 * time.Millisecond
+		typed  = time.Second
+	)
+
+	type press struct {
+		key core.KeyEvent
+		gap time.Duration
+	}
+
+	char := func(r rune, gap time.Duration) press { return press{key: core.KeyEvent{Rune: r}, gap: gap} }
+	lineFeed := func(gap time.Duration) press { return press{key: core.KeyEvent{Key: core.KeyCtrlJ}, gap: gap} }
+	enter := func(gap time.Duration) press { return press{key: core.KeyEvent{Key: core.KeyEnter}, gap: gap} }
+	left := press{key: core.KeyEvent{Key: core.KeyArrowLeft}, gap: typed}
+
+	tests := []struct {
+		name         string
+		want         string
+		keys         []press
+		isSingleLine bool
+	}{
+		{name: "pasted", keys: []press{char('a', pasted), lineFeed(pasted), char('b', pasted)}, want: "a\nb"},
+		{name: "typed", keys: []press{char('a', typed), lineFeed(typed), char('b', typed)}, want: "a\nb"},
+		{name: "at the cursor", keys: []press{char('a', typed), char('b', typed), left, lineFeed(typed)}, want: "a\nb"},
+		{name: "after a backslash", keys: []press{char('\\', typed), lineFeed(typed)}, want: "\\\n"},
+		{name: "two in a row", keys: []press{char('a', pasted), lineFeed(pasted), lineFeed(pasted), char('b', pasted)}, want: "a\n\nb"},
+		{name: "Windows line ending", keys: []press{char('a', pasted), enter(pasted), lineFeed(pasted), char('b', pasted)}, want: "a\nb"},
+		{name: "Windows line ending in two parts", keys: []press{char('a', pasted), enter(pasted), lineFeed(soon), char('b', pasted)}, want: "a\nb"},
+		{
+			name: "two Windows line endings",
+			keys: []press{char('a', pasted), enter(pasted), lineFeed(pasted), enter(pasted), lineFeed(pasted), char('b', pasted)},
+			want: "a\n\nb",
+		},
+		{
+			name: "after a Windows line ending",
+			keys: []press{char('a', pasted), enter(pasted), lineFeed(pasted), lineFeed(pasted), char('b', pasted)},
+			want: "a\n\nb",
+		},
+		{name: "typed after a pasted carriage return", keys: []press{char('a', pasted), enter(pasted), lineFeed(typed)}, want: "a\n\n"},
+		{name: "typed after a backslash and Enter", keys: []press{char('\\', typed), enter(typed), lineFeed(typed)}, want: "\n\n"},
+		{name: "pasted in a single line", keys: []press{char('a', pasted), lineFeed(pasted), char('b', pasted)}, want: "ab", isSingleLine: true},
+		{name: "typed in a single line", keys: []press{char('a', typed), lineFeed(typed), char('b', typed)}, want: "ab", isSingleLine: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			editor := NewEditor(io.Discard, NewMockHistoryRepo(t), tt.isSingleLine)
+
+			for _, p := range tt.keys {
+				editor.prevPressedTime = time.Now().Add(-p.gap)
+
+				// A pasted key must count as one on a busy machine too.
+				if p.gap == pasted {
+					editor.prevPressedTime = time.Now().Add(time.Minute)
+				}
+
+				next, res, err := editor.handleKey(p.key)
+
+				assert.NoError(t, err)
+				assert.True(t, next)
+				assert.Empty(t, res)
+			}
+
+			assert.Equal(t, tt.want, editor.content.String())
 		})
 	}
 }

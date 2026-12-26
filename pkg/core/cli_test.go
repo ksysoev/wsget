@@ -295,6 +295,12 @@ func TestCLI_Run_KeyboardEvents(t *testing.T) {
 			shouldCreate: true,
 		},
 		{
+			name:         "Line feed is ignored",
+			keyEvent:     KeyEvent{Key: KeyCtrlJ},
+			expectedCmd:  "",
+			shouldCreate: false,
+		},
+		{
 			name:         "Alt with a character is ignored",
 			keyEvent:     KeyEvent{Key: KeyEsc, Rune: 'b'},
 			expectedCmd:  "",
