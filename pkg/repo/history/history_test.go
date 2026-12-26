@@ -1448,6 +1448,19 @@ func (i fakeFileInfo) Mode() os.FileMode {
 	return i.mode
 }
 
+func TestHistory_Close_NoNewEntriesReportsUnrestrictedFile(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	h := NewHistory(fileName)
+	h.restrictErr = os.ErrPermission
+
+	err := h.Close()
+
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.ErrorContains(t, err, "failed to restrict permissions of history file")
+	assert.NoFileExists(t, fileName)
+}
+
 func TestHistory_Save_SavesWhenPermissionsCannotBeRestricted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permission bits do not control access on Windows")

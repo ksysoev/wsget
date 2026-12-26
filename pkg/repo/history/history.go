@@ -33,11 +33,14 @@ var requestEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
 
 // History maintains a record of command requests, enabling storage, retrieval, and navigation through past requests.
 type History struct {
-	index    *Dictionary
-	fileName string
-	requests []string
-	limit    int
-	pos      int
+	index *Dictionary
+	// restrictErr is the failure of LoadFromFile to restrict the file's permissions to its owner, if any.
+	// Close reports it when it leaves the file alone; when it saves, the restriction is tried again.
+	restrictErr error
+	fileName    string
+	requests    []string
+	limit       int
+	pos         int
 	// loaded is the number of requests at the start of requests that came from the file or are already saved to it.
 	// The requests after them were added by this session, and Close appends only those to the file.
 	loaded int
@@ -71,10 +74,10 @@ func LoadFromFile(fileName string) (*History, error) {
 		return nil, fmt.Errorf("failed to open history file: %w", err)
 	}
 
-	// Best effort: a file that cannot be restricted is still loaded, and Close reports the failure.
-	_ = restrictToOwner(fileHandler)
-
 	h := NewHistory(fileName)
+
+	// Best effort: a file that cannot be restricted is still loaded, and Close reports the failure.
+	h.restrictErr = restrictToOwner(fileHandler)
 
 	if err := h.readRequests(fileHandler); err != nil {
 		_ = fileHandler.Close()
@@ -175,7 +178,8 @@ func unescapeRequest(line string) string {
 // The file is read again, so requests saved by other sessions in the meantime are kept; the added requests
 // go after them, a request equal to the one before it is dropped, and the newest requests up to the limit are
 // written back in place. A history made with NewHistory was never loaded, so all its requests count as added.
-// When no request was added the file is not opened at all: it is not created, truncated or changed in any way.
+// When no request was added the file is not opened at all: it is not created, truncated or changed in any way;
+// a failure of LoadFromFile to restrict its permissions is still reported.
 // The file is closed even when writing fails.
 // A missing file counts as empty and is created, readable and writable by its owner only.
 // An existing file that the group or other users can access loses those permissions before the requests are written;
@@ -185,6 +189,10 @@ func unescapeRequest(line string) string {
 func (h *History) Close() error {
 	added := h.requests[h.loaded:]
 	if len(added) == 0 {
+		if h.restrictErr != nil {
+			return fmt.Errorf("failed to restrict permissions of history file %q: %w", h.fileName, h.restrictErr)
+		}
+
 		return nil
 	}
 
