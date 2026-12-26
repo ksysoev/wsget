@@ -17,6 +17,8 @@ func TestHomeEnd_MoveInRequestEditor(t *testing.T) {
 	}{
 		{name: "xterm", term: xtermTerm, home: "\x1b[H", end: "\x1b[F"},
 		{name: "xterm in tmux", term: xtermTerm, home: keyTmuxHome, end: keyTmuxEnd},
+		{name: "no terminfo entry", term: "TERM=" + unknownTerm, home: "\x1b[H", end: "\x1b[F"},
+		{name: "no terminfo entry in tmux", term: "TERM=" + unknownTerm, home: keyTmuxHome, end: keyTmuxEnd},
 		{name: "screen", term: screenTerm, home: keyTmuxHome, end: keyTmuxEnd},
 	}
 

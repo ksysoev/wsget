@@ -164,6 +164,8 @@ Use Enter to input request and send it, Ctrl+C to exit
 
 Messages that arrive while `ping` waits for its pong are printed after it. If the session ends first, for whatever reason, wsget prints them before it exits.
 
+If the machine has no terminfo entry for your terminal, for example in a container, wsget prints a warning and uses the keys of xterm. Special keys, such as the arrows, may then not work in some terminals.
+
 
 ## Request/Command Editor Mode Keyboard Shortcuts
 

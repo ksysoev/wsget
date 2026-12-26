@@ -139,6 +139,8 @@ func tiTryPath(path string) (data []byte, err error) {
 	return os.ReadFile(terminfo) //nolint:gosec // the user's own environment
 }
 
+// setupTermBuiltin takes the built-in keys of the terminal in TERM, or of one with a similar name.
+// It returns ErrNoTerminfo if there are none.
 func setupTermBuiltin() error {
 	name := os.Getenv("TERM")
 	if name == "" {
@@ -177,7 +179,7 @@ func setupTermBuiltin() error {
 		}
 	}
 
-	return errors.New("termbox: unsupported terminal")
+	return ErrNoTerminfo
 }
 
 func setupTerm() (err error) {
@@ -203,7 +205,13 @@ func setupTerm() (err error) {
 	}
 
 	if header[0] != 542 && header[0] != 282 {
-		return setupTermBuiltin()
+		err = setupTermBuiltin()
+		if errors.Is(err, ErrNoTerminfo) {
+			// There is an entry, so it must not be reported as missing.
+			return errors.New("terminfo: the entry has an unknown format")
+		}
+
+		return err
 	}
 
 	numberSecLen := int16(2)
