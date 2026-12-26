@@ -73,11 +73,30 @@ func runWsget(t *testing.T, args ...string) result {
 	return startWsget(t, args...).wait(t)
 }
 
+// runWsgetIn is runWsget with configDir as the config directory.
+func runWsgetIn(t *testing.T, configDir string, args ...string) result {
+	t.Helper()
+
+	return startWsgetIn(t, configDir, args...).wait(t)
+}
+
 // startWsget starts the wsget binary with args and returns without waiting for it to exit.
 // The process has no terminal and gets an empty config directory of its own, so it never touches ~/.wsget.
 // It is killed after runTimeout, or when the test ends.
 func startWsget(t *testing.T, args ...string) *process {
 	t.Helper()
+
+	return startWsgetIn(t, t.TempDir(), args...)
+}
+
+// startWsgetIn is startWsget with configDir as the config directory, set through WSGET_CONFIG_DIR.
+// It must not be empty: wsget would use ~/.wsget.
+func startWsgetIn(t *testing.T, configDir string, args ...string) *process {
+	t.Helper()
+
+	if configDir == "" {
+		t.Fatal("the config directory is empty")
+	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
 
@@ -91,7 +110,7 @@ func startWsget(t *testing.T, args ...string) *process {
 	p.cmd.Stderr = &p.stderr
 
 	p.cmd.Env = append(os.Environ(),
-		"WSGET_CONFIG_DIR="+t.TempDir(),
+		"WSGET_CONFIG_DIR="+configDir,
 		// Without this, a binary built with the race detector sleeps for a second when it exits.
 		"GORACE=atexit_sleep_ms=0",
 		// The caller's environment must not turn colours off: only the missing terminal may.
