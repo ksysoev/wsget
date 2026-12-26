@@ -202,15 +202,14 @@ func (c *CLI) takeHeld() (Message, bool) {
 // It first executes opts.Commands in order, then listens for key events and incoming
 // messages and executes the command each of them maps to, until ctx is cancelled.
 // Messages held while a ping was waiting are printed before any new event is taken,
-// and before Run returns the error of a failed command, so a failed ping loses none.
-// They are dropped when the session is interrupted, by Ctrl+C or by the cancellation of ctx.
+// and before Run returns, however the session ends: they were already received, so none is lost.
 // It returns nil when ctx is cancelled after opts.Commands finished, and an error if a
 // command fails to be created or executed; a command interrupted by the cancellation fails
 // with an error that wraps the context's error.
 // An error that stopped opts.Commands before they all finished matches ErrCommandsUnfinished:
 // the error of a failed command, or the context's error when ctx is cancelled before the last
 // of them ran. A completed exit command, or a command interrupted by Ctrl+C, is returned as ErrExit and
-// does not match it.
+// does not match it. If a held message fails to print after an exit command, that error is returned instead.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	defer func() {
 		close(c.done)
@@ -230,30 +229,34 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	err := c.run(ctx, exCtx, opts.Commands)
 
 	// Ctrl+C that arrives just as a send completes can still close the connection, which cancels ctx. The user
-	// ended the session then, not the connection.
+	// ended the session then, not the connection. Checked before the flush: Ctrl+C pressed during it ends nothing.
 	if ctx.Err() != nil && c.keys.hasCtrlC() {
-		return errCtrlC
+		err = errCtrlC
 	}
 
-	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrInterrupted) {
-		c.flushHeld(exCtx)
+	flushErr := c.flushHeld(exCtx)
+
+	// Only a completed exit command would hide the loss behind a success. An interrupt stays quiet, and the error
+	// of a failed command says more.
+	if flushErr != nil && errors.Is(err, ErrExit) && !errors.Is(err, errCtrlC) {
+		return flushErr
 	}
 
 	return err
 }
 
-// flushHeld prints the messages still held after a command failed, oldest first.
-// It stops at the first message that fails to print: the run is already ending with
-// the error of the failed command.
-func (c *CLI) flushHeld(exCtx ExecutionContext) {
+// flushHeld prints the messages still held when the run ends, oldest first.
+// It needs neither the connection nor the session context, so it also works after an interrupt.
+// It stops at the first message that fails to print and returns the error.
+func (c *CLI) flushHeld(exCtx ExecutionContext) error {
 	for {
 		msg, ok := c.takeHeld()
 		if !ok {
-			return
+			return nil
 		}
 
 		if err := c.printMessage(exCtx, msg); err != nil {
-			return
+			return err
 		}
 	}
 }
