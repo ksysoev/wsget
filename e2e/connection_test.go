@@ -1,0 +1,125 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestHeaders_ReachServer(t *testing.T) {
+	const defaultUserAgent = "wsget/" + testVersion
+
+	tests := []struct {
+		want map[string][]string
+		name string
+		args []string
+	}{
+		{
+			name: "default user agent",
+			want: map[string][]string{"User-Agent": {defaultUserAgent}},
+		},
+		{
+			name: "several headers",
+			args: []string{"-H", "X-First: one", "-H", "X-Second: two"},
+			want: map[string][]string{
+				"User-Agent": {defaultUserAgent},
+				"X-First":    {"one"},
+				"X-Second":   {"two"},
+			},
+		},
+		{
+			name: "same header twice",
+			args: []string{"-H", "X-Same: one", "-H", "X-Same: two"},
+			want: map[string][]string{"X-Same": {"one", "two"}},
+		},
+		{
+			name: "custom user agent",
+			args: []string{"-H", "User-Agent: custom/1.0"},
+			want: map[string][]string{"User-Agent": {"custom/1.0"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, push())
+
+			res := runWsget(t, append([]string{srv.url}, tt.args...)...)
+
+			require.Equal(t, 0, res.exitCode, res.output())
+
+			headers := srv.headers()
+			for name, values := range tt.want {
+				assert.Equal(t, values, headers.Values(name), name)
+			}
+		})
+	}
+}
+
+func TestVerbose_PrintsHandshake(t *testing.T) {
+	srv := startServer(t, push(text("hello")))
+
+	res := runWsget(t, srv.url, "-v", "-H", "X-Custom: value")
+
+	assert.Equal(t, 0, res.exitCode)
+	assert.Equal(t, closeNotice, res.stderr)
+
+	request, rest, found := strings.Cut(res.stdout, "\n\n")
+	require.True(t, found, res.output())
+
+	response, rest, found := strings.Cut(rest, "\n\n")
+	require.True(t, found, res.output())
+
+	assert.Regexp(t, `^> GET http://127\.0\.0\.1:\d+ HTTP/1\.1\n`, request)
+	assert.Contains(t, request, "\n> User-Agent: wsget/"+testVersion)
+	assert.Contains(t, request, "\n> X-Custom: value")
+
+	assert.Regexp(t, `^< HTTP/1\.1 101 Switching Protocols\n`, response)
+	assert.Contains(t, response, "\n< Upgrade: websocket")
+
+	assert.True(t, strings.HasSuffix(rest, "\n<-\nhello\n"), res.output())
+}
+
+func TestMaxSize_LimitsMessages(t *testing.T) {
+	const limit = 16
+
+	fits := strings.Repeat("a", limit)
+	srv := startServer(t, push(text(fits), text(strings.Repeat("b", limit+1)), text("never printed")))
+
+	res := runWsget(t, srv.url, "-s", "16")
+
+	assert.Equal(t, 1, res.exitCode)
+	assert.Equal(t, "<-\n"+fits+"\n", res.stdout)
+	assert.Contains(t, res.stderr, "Error: ")
+	assert.Contains(t, res.stderr, "read limited")
+}
+
+func TestTLS_SelfSignedCertificate(t *testing.T) {
+	args := []string{"-r", "hello", "-w", "5"}
+
+	t.Run("fails by default", func(t *testing.T) {
+		srv := startTLSServer(t, echo)
+
+		res := runWsget(t, append([]string{srv.url}, args...)...)
+
+		assert.Equal(t, 1, res.exitCode)
+		assert.Empty(t, res.stdout)
+		assert.Contains(t, res.stderr, "failed to verify certificate")
+		assert.Empty(t, srv.messages())
+	})
+
+	t.Run("works with -k", func(t *testing.T) {
+		srv := startTLSServer(t, echo)
+		require.True(t, strings.HasPrefix(srv.url, "wss://"), srv.url)
+
+		res := runWsget(t, append([]string{srv.url, "-k"}, args...)...)
+
+		assert.Equal(t, 0, res.exitCode)
+		assert.Equal(t, "->\nhello\n<-\nhello\n", res.stdout)
+		assert.Empty(t, res.stderr)
+		assert.Equal(t, []message{text("hello")}, srv.messages())
+	})
+}
