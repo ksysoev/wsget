@@ -22,9 +22,14 @@ func NewFormat() *Format {
 }
 
 // FormatMessage formats the given WebSocket message based on its type and data.
-// If the data is a valid JSON, it will be formatted using the JSON formatter.
+// If a text message is a valid JSON, it will be formatted using the JSON formatter.
 // Otherwise, it will be formatted using the text formatter.
+// It returns an error if msgType is not a defined message type.
 func (f *Format) FormatMessage(msgType core.MessageType, msgData string) (string, error) {
+	if isBinary(msgType) {
+		return f.formatTextMessage(msgType, msgData)
+	}
+
 	obj, ok := f.parseJSON(msgData)
 
 	if !ok {
@@ -35,9 +40,13 @@ func (f *Format) FormatMessage(msgType core.MessageType, msgData string) (string
 }
 
 // FormatForFile formats the given WebSocket message for a file.
-// It first tries to parse the message data as JSON, and if successful, formats it as JSON.
-// If parsing fails, it formats the message data as plain text.
-func (f *Format) FormatForFile(_ core.MessageType, msgData string) (string, error) {
+// It first tries to parse the data of a text message as JSON, and if successful, formats it as JSON.
+// If parsing fails or the message is binary, it formats the message data as plain text.
+func (f *Format) FormatForFile(msgType core.MessageType, msgData string) (string, error) {
+	if isBinary(msgType) {
+		return f.text.FormatForFile(msgData)
+	}
+
 	obj, ok := f.parseJSON(msgData)
 
 	if !ok {
@@ -88,6 +97,20 @@ func isRequest(msgType core.MessageType) (bool, error) {
 	}
 
 	return false, fmt.Errorf("unexpected message type: %s", msgType)
+}
+
+// isBinary reports whether the data of a message of the given type is base64 text.
+// Such text can happen to be valid JSON, and formatting it as JSON would change the bytes it stands for.
+// The switch has no default branch for the same reason as the one in isRequest.
+func isBinary(msgType core.MessageType) bool {
+	switch msgType {
+	case core.RequestBinary, core.ResponseBinary:
+		return true
+	case core.Request, core.Response:
+		return false
+	}
+
+	return false
 }
 
 // parseJSON parses the given string as JSON and returns the parsed object.

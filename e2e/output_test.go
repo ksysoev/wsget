@@ -71,6 +71,24 @@ func TestOutputFile_HoldsRequestsAndResponses(t *testing.T) {
 		"AAEC/w==\n\nAAEC/w==\n\n", string(content))
 }
 
+func TestBinaryMessage_KeptWhenBase64LooksLikeJSON(t *testing.T) {
+	srv := startServer(t, echo)
+	path := filepath.Join(t.TempDir(), "output.txt")
+
+	// 1e10 is the base64 text of three bytes, and also a JSON number.
+	script := writeScript(t, "sendbin 1e10", "wait 5", "exit")
+
+	res := runWsget(t, srv.url, "-i", script, "-o", path)
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, []message{binary("\xd5\xed\x74")}, srv.messages())
+	assert.Equal(t, "0101 ->\n1e10\n0101 <-\n1e10\n", res.stdout)
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "1e10\n\n1e10\n\n", string(content))
+}
+
 func TestOutputFile_KeptWhenConnectionFails(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)
