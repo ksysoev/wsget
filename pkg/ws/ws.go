@@ -166,6 +166,7 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // After a redirect to another host or port, or from wss to ws, the headers of the user are no longer sent, except Referer,
 // User-Agent and Origin. A redirect from ws to wss on the default ports of the same host keeps them.
 // The error of a failed attempt shows a URL only without credentials, query string and fragment, because these can hold secrets.
+// A path that contains an @ is shown as *** up to its last @, because it can hold credentials too.
 // The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
 	if c.onMessage == nil {

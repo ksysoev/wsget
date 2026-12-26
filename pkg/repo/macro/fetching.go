@@ -57,6 +57,7 @@ var errInsecureRedirect = errors.New("refused a redirect that leads from https t
 // A redirect from https to http is refused with an error, because others on the network could then read or replace the file.
 // A server that the download is redirected to does not learn the URL that redirected to it.
 // Its errors show a URL only without credentials, query string and fragment, because these can hold secrets.
+// A path that contains an @ is shown as *** up to its last @, because it can hold credentials too.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
 func Download(ctx context.Context, path, rawURL string) error {
 	return download(ctx, path, rawURL, downloadTimeout)
@@ -222,12 +223,28 @@ func isHTTPURL(u *url.URL) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// sourceURL returns the address to show for u, and to record as the source of a macro file downloaded from it.
+// sourceURL returns the address to record as the source of a macro file downloaded from u.
 // It keeps only the scheme, host and path: credentials, the query string and the fragment can hold secrets.
 func sourceURL(u *url.URL) string {
 	source := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
 
 	return source.String()
+}
+
+// shownURL returns the address to show for u in an error: its scheme, host and path.
+// Credentials, the query string and the fragment can hold secrets.
+// If the path contains an @, everything between its first slash and its last @ is shown as ***: when a user name or
+// token has an unescaped slash, the text before the slash is parsed as the host, and the rest of the credentials as
+// the path. Valid paths can contain an @ too, and the two cannot be told apart. A percent-encoded @ does not count.
+func shownURL(u *url.URL) string {
+	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
+	path := u.EscapedPath()
+
+	if i := strings.LastIndex(path, "@"); i >= 0 {
+		path = "/***" + path[i:]
+	}
+
+	return origin.String() + path
 }
 
 // modeFile is an open file whose mode can be read and changed.
@@ -314,7 +331,7 @@ func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, current *
 // The URL in the client's error is not used: the client masks only the password in it and writes the user name decoded,
 // so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if it is not a *url.Error, errInvalidRedirect if the server redirected to an address
-// that cannot be used, and otherwise a *url.Error that keeps the cause and shows only the scheme, host and path of current.
+// that cannot be used, and otherwise a *url.Error that keeps the cause and shows current as shownURL does.
 func redactURLError(err error, current *url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
@@ -327,5 +344,5 @@ func redactURLError(err error, current *url.URL) error {
 		return errInvalidRedirect
 	}
 
-	return &url.Error{Op: urlErr.Op, URL: sourceURL(current), Err: urlErr.Err}
+	return &url.Error{Op: urlErr.Op, URL: shownURL(current), Err: urlErr.Err}
 }

@@ -309,6 +309,25 @@ func TestDownload_SavesFile(t *testing.T) {
 	assert.Contains(t, string(saved), httpServ.URL)
 }
 
+func TestDownload_RecordsAtSignInPath(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/pkg@1.0/macro.yaml", r.URL.Path)
+
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	path := filepath.Join(t.TempDir(), "macro.yaml")
+
+	require.NoError(t, Download(context.Background(), path, httpServ.URL+"/pkg@1.0/macro.yaml"))
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "source: "+httpServ.URL+"/pkg@1.0/macro.yaml\n")
+}
+
 func TestDownload_KeepsURLSecretsOutOfFile(t *testing.T) {
 	const validConfig = "version: 1\nsource: old\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
 
@@ -527,6 +546,16 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			expected: `fail to download macro: Get "http://127.0.0.1:1/other.yaml": dial tcp 127.0.0.1:1: `,
 		},
 		{
+			name:     "password in the path",
+			url:      "http://" + refused + "/en:SECRET@example.com/m.yaml",
+			expected: `fail to download macro: Get "http://` + refused + `/***@example.com/m.yaml": dial tcp ` + refused,
+		},
+		{
+			name:     "redirect to an address with a password in the path",
+			url:      redirectTo("http://" + refused + "/en:SECRET@example.com/m.yaml"),
+			expected: `fail to download macro: Get "http://` + refused + `/***@example.com/m.yaml": dial tcp ` + refused,
+		},
+		{
 			name:     "redirect to an invalid address",
 			url:      redirectTo("http://127.0.0.1:1/%zz?token=SECRET"),
 			expected: "fail to download macro: server redirected to an invalid URL",
@@ -619,6 +648,7 @@ func TestSourceURL(t *testing.T) {
 		{name: "token as user", url: "https://SECRET@example.com/macro.yaml", expected: "https://example.com/macro.yaml"},
 		{name: "fragment", url: "https://example.com/macro.yaml#SECRET", expected: "https://example.com/macro.yaml"},
 		{name: "escaped path", url: "https://example.com/a%2Fb/my%20macro.yaml?x=1", expected: "https://example.com/a%2Fb/my%20macro.yaml"},
+		{name: "@ in the path", url: "https://example.com/pkg@1.0/macro.yaml", expected: "https://example.com/pkg@1.0/macro.yaml"},
 	}
 
 	for _, tt := range tests {
@@ -627,6 +657,34 @@ func TestSourceURL(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.expected, sourceURL(req.URL))
+		})
+	}
+}
+
+func TestShownURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		url      string
+		expected string
+	}{
+		{name: "no path", url: "http://example.com", expected: "http://example.com"},
+		{name: "no @ in the path", url: "https://SECRET@example.com:8080/a//b?t=SECRET@x#SECRET@x", expected: "https://example.com:8080/a//b"},
+		{name: "escaped path", url: "http://example.com/a%2Fb/my%20file", expected: "http://example.com/a%2Fb/my%20file"},
+		{name: "password in the path", url: "http://tok.invalid/en:SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
+		{name: "token without a password", url: "http://tok.invalid/SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
+		{name: "several slashes", url: "http://tok.invalid//SECRET/SECRET@example.com", expected: "http://tok.invalid/***@example.com"},
+		{name: "several @", url: "http://tok.invalid/SECRET@SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
+		{name: "host and port before the slash", url: "http://alice:123/SECRET@example.com/feed", expected: "http://alice:123/***@example.com/feed"},
+		{name: "escaped characters around the @", url: "http://tok.invalid/SECRET%2FSECRET@example.com/a%2Fb", expected: "http://tok.invalid/***@example.com/a%2Fb"},
+		{name: "percent-encoded @", url: "http://example.com/pkg%401.0/feed", expected: "http://example.com/pkg%401.0/feed"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, tt.url, http.NoBody)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.expected, shownURL(req.URL))
 		})
 	}
 }
