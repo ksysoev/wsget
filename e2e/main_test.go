@@ -4,6 +4,10 @@
 // its output, its exit code and the messages that reach the server.
 //
 // The tests are behind the e2e build tag. Run them with "make e2e".
+//
+// To measure how much of wsget the tests run, set GOCOVERDIR to the absolute path of an existing
+// directory. The wsget processes then write their coverage there, for "go tool covdata" to read.
+// A process that is killed writes none, so tests should let wsget exit by itself.
 package e2e
 
 import (
@@ -32,6 +36,7 @@ func TestMain(m *testing.M) {
 }
 
 // buildAndRun builds wsget into a temporary directory, runs the tests and removes the directory.
+// The binary records coverage only if GOCOVERDIR is set: without it, such a binary warns on stderr.
 // It returns the exit code of the tests, and an error if the binary cannot be built.
 func buildAndRun(m *testing.M) (code int, err error) {
 	dir, err := os.MkdirTemp("", "wsget-e2e-")
@@ -43,7 +48,12 @@ func buildAndRun(m *testing.M) (code int, err error) {
 
 	wsgetPath = filepath.Join(dir, "wsget")
 
-	build := exec.Command("go", "build", "-race", "-ldflags", "-X main.version="+testVersion,
+	cover := "-cover=false"
+	if os.Getenv("GOCOVERDIR") != "" {
+		cover = "-cover=true"
+	}
+
+	build := exec.Command("go", "build", "-race", cover, "-ldflags", "-X main.version="+testVersion,
 		"-o", wsgetPath, "github.com/ksysoev/wsget/cmd/wsget")
 
 	if out, err := build.CombinedOutput(); err != nil {
