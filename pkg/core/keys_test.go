@@ -326,3 +326,20 @@ func TestExecutionContext_EditorContext(t *testing.T) {
 		assert.Equal(t, context.Canceled, cancelled(t, ctx))
 	})
 }
+
+func TestExecutionContext_PendingCtrlCKeepsEditorClosed(t *testing.T) {
+	session, end := context.WithCancelCause(context.Background())
+	end(ErrConnectionEnded)
+
+	// The mock fails the test if an editor is opened.
+	cli := &CLI{editor: NewMockEditor(t)}
+	cli.keys.push(ctrlC)
+
+	exCtx := newExecutionContext(session, cli, nil)
+
+	_, err := exCtx.EditorMode("")
+	assert.ErrorIs(t, err, ErrExit)
+
+	_, err = exCtx.BinaryMode("")
+	assert.ErrorIs(t, err, ErrExit)
+}
