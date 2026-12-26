@@ -60,11 +60,11 @@ If the server redirects the handshake to another host or port, or from `wss` to 
 
 ### Control characters
 
-A message can hold control characters that act on a terminal, for example to clear the screen or to change the color of the text. On a terminal, wsget shows them as visible escapes, such as `\u001b`, so they have no effect. This covers messages, the reason the server gives for closing the connection, and the output of `-v`. Newlines and tabs stay as they are.
+A message can hold control characters that act on a terminal, for example to clear the screen or to change the color of the text. On a terminal, wsget shows them as visible escapes, such as `\u001b`, so they have no effect. This covers messages, the reason the server gives for closing the connection, the output of `-v`, and the error printed when wsget fails, for example when `wsget download` does. Newlines and tabs stay as they are.
 
 The editors do the same with the text you edit, for example when a macro from someone else opens it with `edit`, and so does the query line of the fuzzy search. Only the display changes: an escape counts as one character for the cursor and for deleting, and the request is sent with the original characters.
 
-When the output goes to a pipe or a file, plain text stays exactly as the server sent it. In JSON messages the characters U+007F to U+009F are escaped there too, which does not change the meaning. This does not apply to the file written with `-o`, where these characters stay as they are.
+When the output goes to a pipe or a file, plain text stays exactly as the server sent it, and errors are not escaped either. In JSON messages the characters U+007F to U+009F are escaped there too, which does not change the meaning. This does not apply to the file written with `-o`, where these characters stay as they are.
 
 ## CI / Headless Usage
 
@@ -181,6 +181,7 @@ If the text takes more rows than the terminal has, the editor shows only the par
 | **Right Arrow** | Move the cursor one position to the right. |
 | **Space** | Insert a space character at the current cursor position. |
 | **Enter** | Adds a newline or completes editing (depends on editor mode). |
+| **Ctrl + J** | Add a line break at the cursor. It never sends the request, and does nothing in the command editor. |
 | **Backspace** | Remove the character before the cursor. |
 | **Delete** | Remove the character after the cursor. |
 

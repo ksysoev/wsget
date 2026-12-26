@@ -119,6 +119,95 @@ func TestControls_EscapedInEditor(t *testing.T) {
 	assert.NotContains(t, term.stdout.String(), "\u009b")
 }
 
+// assertErrorControls checks how the command error of wsget with args is printed: escaped in a terminal and raw in a
+// pipe. In both the exit code is 1, and the error and the usage text are printed once.
+func assertErrorControls(t *testing.T, configDir, raw, escaped string, args ...string) {
+	t.Helper()
+
+	term := startTerminal(t, []string{"WSGET_CONFIG_DIR=" + configDir}, args...)
+	res := term.wait(t)
+
+	assert.Equal(t, 1, res.exitCode, res.output())
+	assert.Contains(t, res.stdout, escaped, res.output())
+	assert.NotContains(t, res.stdout, "\x1b")
+	assert.NotContains(t, res.stdout, "\a")
+	assert.Equal(t, 1, strings.Count(res.stdout, errorPrefix), res.output())
+	assert.Equal(t, 1, strings.Count(res.stdout, usageHeader), res.output())
+
+	res = runWsgetIn(t, configDir, args...)
+
+	assertFailure(t, res, raw)
+	assert.Equal(t, 1, strings.Count(res.stderr, usageHeader), res.output())
+}
+
+func TestControls_FailedDownload(t *testing.T) {
+	// An ESC in a macro file is written as an escape, because YAML does not allow the character itself.
+	valid := macroFile(serverDomain, "greet", "send hello")
+
+	tests := []struct {
+		name     string
+		response string
+		raw      string
+		escaped  string
+	}{
+		{
+			name:     "status",
+			response: "HTTP/1.1 404 " + clearScreen + "\x1b]0;owned\a\r\nContent-Length: 0\r\n\r\n",
+			raw:      "Error: fail to download macro: 404 " + clearScreen + "\x1b]0;owned\a\n",
+			escaped:  `Error: fail to download macro: 404 \u001b[2J\u001b]0;owned\u0007` + "\r\n",
+		},
+		{
+			name:     "unsupported version",
+			response: okResponse(strings.Replace(valid, `version: "1"`, `version: "\e[2J\n\t2"`, 1)),
+			raw:      "unsupported macro version: " + clearScreen + "\n\t2\n",
+			escaped:  `unsupported macro version: \u001b[2J` + "\r\n\t2\r\n",
+		},
+		{
+			name:     "empty macro",
+			response: okResponse(strings.Replace(valid, "macro:\n", "macro:\n  \"\\e[2J\": []\n", 1)),
+			raw:      "empty macro: " + clearScreen + "\n",
+			escaped:  `empty macro: \u001b[2J` + "\r\n",
+		},
+		{
+			// The YAML library quotes the name itself, so it is the same in a pipe.
+			name:     "duplicate macro",
+			response: okResponse(valid + "  \"\\e[2J\": [exit]\n  \"\\e[2J\": [exit]\n"),
+			raw:      `mapping key "\x1b[2J" already defined`,
+			escaped:  `mapping key "\x1b[2J" already defined`,
+		},
+		{
+			name:     "invalid value in YAML",
+			response: okResponse(strings.Replace(valid, "macro:\n", "macro:\n  other: \"\\e[2J\"\n", 1)),
+			raw:      "cannot unmarshal !!str `" + clearScreen + "` into",
+			escaped:  "cannot unmarshal !!str `\\u001b[2J` into",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			url := "http" + strings.TrimPrefix(rawResponse(t, tt.response), "ws")
+
+			assertErrorControls(t, t.TempDir(), tt.raw, tt.escaped, "download", url)
+		})
+	}
+}
+
+func TestControls_MacroFileNotLoaded(t *testing.T) {
+	configDir := t.TempDir()
+	writeMacro(t, configDir, "broken.yaml",
+		strings.Replace(macroFile(serverDomain, "greet", "send hello"), `version: "1"`, `version: "\e[2J"`, 1))
+
+	srv := startServer(t, echo)
+
+	assertErrorControls(t, configDir,
+		"unsupported macro version: "+clearScreen+"\n", `unsupported macro version: \u001b[2J`+"\r\n", srv.url)
+}
+
+// okResponse returns an HTTP response with body, for rawResponse.
+func okResponse(body string) string {
+	return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body
+}
+
 // rawResponse starts an HTTP server that answers every request with response, byte for byte, and returns its
 // WebSocket URL.
 func rawResponse(t *testing.T, response string) string {

@@ -250,6 +250,7 @@ func TestKeyCodes(t *testing.T) {
 		{name: "Ctrl+B", key: core.KeyCtrlB, want: keyboard.KeyCtrlB},
 		{name: "Ctrl+C", key: core.KeyCtrlC, want: keyboard.KeyCtrlC},
 		{name: "Ctrl+D", key: core.KeyCtrlD, want: keyboard.KeyCtrlD},
+		{name: "Ctrl+J", key: core.KeyCtrlJ, want: keyboard.KeyCtrlJ},
 		{name: "Ctrl+L", key: core.KeyCtrlL, want: keyboard.KeyCtrlL},
 		{name: "Ctrl+R", key: core.KeyCtrlR, want: keyboard.KeyCtrlR},
 		{name: "Ctrl+S", key: core.KeyCtrlS, want: keyboard.KeyCtrlS},

@@ -109,3 +109,38 @@ func TestFprintf_ReturnsWriteError(t *testing.T) {
 
 	assert.ErrorIs(t, Fprintf(writer, "text"), io.ErrClosedPipe)
 }
+
+func TestNewWriter(t *testing.T) {
+	const text = "Error: 100%s\ta\x1b[2Jb\a\n"
+
+	var buf bytes.Buffer
+
+	n, err := NewWriter(&buf).Write([]byte(text))
+	require.NoError(t, err)
+	assert.Equal(t, len(text), n)
+	assert.Equal(t, text, buf.String())
+
+	program, user := openTerminal(t)
+
+	n, err = NewWriter(program).Write([]byte(text))
+	require.NoError(t, err)
+	assert.Equal(t, len(text), n, "the length of the escaped text must not be returned")
+
+	// The terminal shows a newline as "\r\n".
+	want := "Error: 100%s\ta" + `\u001b[2Jb\u0007` + "\r\n"
+	shown := make([]byte, len(want))
+
+	_, err = io.ReadFull(user, shown)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(shown))
+}
+
+func TestNewWriter_ReturnsWriteError(t *testing.T) {
+	reader, writer := io.Pipe()
+	require.NoError(t, reader.Close())
+
+	n, err := NewWriter(writer).Write([]byte("text"))
+
+	assert.Zero(t, n)
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+}

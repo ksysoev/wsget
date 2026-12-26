@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"os"
 
+	"github.com/ksysoev/wsget/pkg/terminal"
 	"github.com/ksysoev/wsget/pkg/ws"
 	"github.com/spf13/cobra"
 )
@@ -48,6 +49,8 @@ type flags struct {
 // InitCommands initializes and returns a new cobra.Command for the wsget tool.
 // It takes a version string which sets the version of the command.
 // It returns a pointer to a cobra.Command configured with various flags for interacting with WebSocket servers.
+// The errors that cobra prints for it and its subcommands go to stderr, with their control characters escaped if
+// stderr is a terminal: they can hold text from a server or from a macro file.
 func InitCommands(version string) *cobra.Command {
 	args := &flags{}
 	args.version = version
@@ -62,6 +65,8 @@ func InitCommands(version string) *cobra.Command {
 		Version:    version,
 		RunE:       createConnectRunner(args),
 	}
+
+	cmd.SetErr(terminal.NewWriter(os.Stderr))
 
 	cmd.PersistentFlags().StringVarP(&args.configDir, "config-dir", "c", "", "Configuration directory for storing history and macros")
 
