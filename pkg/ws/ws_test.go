@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func createEchoWSHandler() http.HandlerFunc {
@@ -194,6 +195,38 @@ func TestNew(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNew_InvalidHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+	}{
+		{name: "no colon", header: "Authorization Bearer SECRET"},
+		{name: "colon only in the credentials", header: "Authorization Basic SECRET:x"},
+		{name: "no name", header: ": SECRET"},
+		{name: "name with a character that is not ASCII", header: "Authorizatión: SECRET"},
+		{name: "only the secret", header: "SECRET"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn, err := New("ws://localhost:8080", &Options{Headers: []string{"X-Valid: 1", tt.header}})
+
+			assert.Nil(t, conn)
+			assert.EqualError(t, err, `invalid header: it must look like "Name: value"`)
+		})
+	}
+}
+
+func TestNew_HeaderName(t *testing.T) {
+	const symbols = "X-1!#$%&'*+.^_`|~"
+
+	conn, err := New("ws://localhost:8080", &Options{Headers: []string{symbols + ": a", " X-Spaces : b"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, "a", conn.opts.HTTPHeader.Get(symbols))
+	assert.Equal(t, "b", conn.opts.HTTPHeader.Get("X-Spaces"))
 }
 
 func TestNew_UserAgent(t *testing.T) {
