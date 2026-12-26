@@ -42,10 +42,13 @@ func (fp *FuzzyPicker) SetInput(input <-chan core.KeyEvent) {
 
 // Pick displays an interactive fuzzy search interface and returns the selected request.
 // Returns the selected request string or an error if interrupted or input unavailable.
+// However the picking ends, the interface is cleared from the screen.
 func (fp *FuzzyPicker) Pick(ctx context.Context) (string, error) {
 	if fp.input == nil {
 		return "", fmt.Errorf("input stream is not set")
 	}
+
+	defer func() { _ = fp.clearPicker() }()
 
 	// Clear screen and show initial state
 	if err := fp.render(""); err != nil {
@@ -89,7 +92,6 @@ type pickerState struct {
 func (fp *FuzzyPicker) handlePickerKey(e core.KeyEvent, state *pickerState) (result string, done bool, err error) {
 	switch e.Key {
 	case core.KeyCtrlC, core.KeyCtrlD, core.KeyEsc:
-		_ = fp.clearPicker()
 		return "", true, core.ErrInterrupted
 
 	case core.KeyEnter:
@@ -118,7 +120,6 @@ func (fp *FuzzyPicker) handlePickerKey(e core.KeyEvent, state *pickerState) (res
 
 // handleEnter processes the Enter key to select the current item.
 func (fp *FuzzyPicker) handleEnter(state *pickerState) (result string, done bool, err error) {
-	_ = fp.clearPicker()
 	matches := fp.search(state.query)
 
 	if len(matches) > 0 && state.selectedIdx < len(matches) {

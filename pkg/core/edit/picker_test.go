@@ -521,6 +521,63 @@ func TestFuzzyPicker_Pick_CtrlD(t *testing.T) {
 	assert.Empty(t, result)
 }
 
+func TestFuzzyPicker_Pick_ClearsScreen(t *testing.T) {
+	press := func(key core.Key) func(chan core.KeyEvent, context.CancelFunc) {
+		return func(keys chan core.KeyEvent, _ context.CancelFunc) { keys <- core.KeyEvent{Key: key} }
+	}
+
+	tests := []struct {
+		end     func(keys chan core.KeyEvent, cancel context.CancelFunc)
+		name    string
+		wantErr string
+	}{
+		{name: "Enter", end: press(core.KeyEnter)},
+		{name: "Esc", end: press(core.KeyEsc), wantErr: "interrupted"},
+		{name: "Ctrl+C", end: press(core.KeyCtrlC), wantErr: "interrupted"},
+		{name: "Ctrl+D", end: press(core.KeyCtrlD), wantErr: "interrupted"},
+		{
+			name:    "cancelled context",
+			end:     func(_ chan core.KeyEvent, cancel context.CancelFunc) { cancel() },
+			wantErr: "interrupted",
+		},
+		{
+			name:    "closed keyboard",
+			end:     func(keys chan core.KeyEvent, _ context.CancelFunc) { close(keys) },
+			wantErr: "keyboard stream was unexpectedly closed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockHistory := NewMockHistoryRepo(t)
+			mockHistory.EXPECT().FuzzySearch("").Return([]history.FuzzyMatch{{Request: "hi", Score: 100}})
+
+			output := new(bytes.Buffer)
+			picker := NewFuzzyPicker(output, mockHistory)
+
+			keys := make(chan core.KeyEvent, 1)
+			picker.SetInput(keys)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			tt.end(keys, cancel)
+
+			_, err := picker.Pick(ctx)
+
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tt.wantErr)
+			}
+
+			// The cursor is in the query line, which is above the matches, so clearing from there leaves nothing.
+			list := "\r\033[K\033[J" + "fuzzy> \n" + "\033[7m> hi\033[0m\n" + "\033[2A\rfuzzy> "
+			assert.Equal(t, list+"\r\033[K\033[J", output.String())
+		})
+	}
+}
+
 func TestFuzzyPicker_Pick_MaxDisplayLines(t *testing.T) {
 	output := new(bytes.Buffer)
 	mockHistory := &MockHistoryRepo{}
