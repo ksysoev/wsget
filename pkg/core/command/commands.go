@@ -222,7 +222,7 @@ func (c *CmdEdit) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
 
 	cmd, err := exCtx.CreateCommand(rawCmd)
 	if err != nil {
-		if printErr := exCtx.Print(fmt.Sprintf("Invalid command: %s (%s)\n", rawCmd, err), color.FgRed); printErr != nil {
+		if printErr := exCtx.PrintText(fmt.Sprintf("Invalid command: %s (%s)\n", rawCmd, err), color.FgRed); printErr != nil {
 			return nil, fmt.Errorf("failed to print error message: %w", printErr)
 		}
 
@@ -257,7 +257,7 @@ func (c *BinEdit) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
 	}
 
 	if _, err := decodeBase64(req); err != nil {
-		if printErr := exCtx.Print(fmt.Sprintf("Invalid binary request: %s (%s)\n", req, err), color.FgRed); printErr != nil {
+		if printErr := exCtx.PrintText(fmt.Sprintf("Invalid binary request: %s (%s)\n", req, err), color.FgRed); printErr != nil {
 			return nil, fmt.Errorf("failed to print error message: %w", printErr)
 		}
 

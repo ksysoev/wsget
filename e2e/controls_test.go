@@ -169,6 +169,72 @@ func TestControls_EscapedInEditor(t *testing.T) {
 	assert.NotContains(t, term.stdout.String(), "\u009b")
 }
 
+func TestControls_InvalidCommand(t *testing.T) {
+	const (
+		raw     = `\e[2J\e]0;owned\a`
+		escaped = `\u001b[2J\u001b]0;owned\u0007`
+	)
+
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	macros := []struct{ name, command, reason string }{
+		{name: "greet", command: raw, reason: "unknown command: " + escaped},
+		{name: "again", command: "repeat " + raw + " exit", reason: "invalid repeat times: " + escaped},
+		{name: "pause", command: "sleep " + raw, reason: "invalid sleep duration: " + escaped},
+		{name: "await", command: "wait " + raw, reason: "invalid timeout: " + escaped},
+		{name: "lines", command: `a\n\tb`, reason: "unknown command: a\r\n\tb"},
+	}
+
+	for _, macro := range macros {
+		writeMacro(t, configDir, macro.name+".yaml", macroFile(serverDomain, macro.name, `"`+macro.command+`"`))
+	}
+
+	term := startEditorIn(t, configDir, srv.url)
+	term.leaveEditor(t)
+
+	for _, macro := range macros {
+		term.open(t, keyColon, commandPrompt)
+		term.submit(t, macro.name)
+		term.waitFor(t, "\x1b[31mInvalid command: "+macro.name+
+			" (failed to get executer for macro \""+macro.name+"\": "+macro.reason+")\r\n\x1b[0m")
+	}
+
+	term.open(t, keyColon, commandPrompt)
+	term.press(t, "x\u009b2J")
+	term.waitFor(t, `x\u009b2J`)
+	term.pressEnter(t)
+	term.waitFor(t, `Invalid command: x\u009b2J (unknown command: x\u009b2J)`)
+
+	term.open(t, keyEnter, requestPrompt)
+	term.submit(t, "hello")
+	term.waitForReply(t, "hello")
+	term.quit(t, keyEsc)
+
+	assert.Equal(t, []message{text("hello")}, srv.messages())
+	assert.NotContains(t, term.stdout.String(), clearScreen)
+	assert.NotContains(t, term.stdout.String(), "\x1b]0;")
+	assert.NotContains(t, term.stdout.String(), "\a")
+	assert.NotContains(t, term.stdout.String(), "\u009b")
+}
+
+func TestControls_InvalidBinaryRequest(t *testing.T) {
+	srv := startServer(t, echo)
+
+	term := startEditor(t, srv.url)
+	term.leaveEditor(t)
+
+	term.open(t, keyCtrlB, binaryPrompt)
+	term.press(t, "x\u009b2J")
+	term.waitFor(t, `x\u009b2J`)
+	term.pressEnter(t)
+	term.waitFor(t, "\x1b[31m"+`Invalid binary request: x\u009b2J (invalid base64: `)
+	term.quit(t, keyEsc)
+
+	assert.Empty(t, srv.messages())
+	assert.NotContains(t, term.stdout.String(), "\u009b")
+}
+
 // assertErrorControls checks how the command error of wsget with args is printed: escaped in a terminal and raw in a
 // pipe. In both the exit code is 1, and the error and the usage text are printed once.
 func assertErrorControls(t *testing.T, configDir, raw, escaped string, args ...string) {

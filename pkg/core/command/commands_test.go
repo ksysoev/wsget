@@ -228,7 +228,7 @@ func TestCmdEdit_Execute(t *testing.T) {
 			setup: func(exCtx *core.MockExecutionContext) {
 				exCtx.EXPECT().CommandMode("").Return("wiat 5", nil)
 				exCtx.EXPECT().CreateCommand("wiat 5").Return(nil, &ErrUnknownCommand{"wiat"})
-				exCtx.EXPECT().Print("Invalid command: wiat 5 (unknown command: wiat)\n", color.FgRed).Return(nil)
+				exCtx.EXPECT().PrintText("Invalid command: wiat 5 (unknown command: wiat)\n", color.FgRed).Return(nil)
 			},
 		},
 		{
@@ -236,7 +236,7 @@ func TestCmdEdit_Execute(t *testing.T) {
 			setup: func(exCtx *core.MockExecutionContext) {
 				exCtx.EXPECT().CommandMode("").Return("wiat 5", nil)
 				exCtx.EXPECT().CreateCommand("wiat 5").Return(nil, &ErrUnknownCommand{"wiat"})
-				exCtx.EXPECT().Print(mock.Anything, color.FgRed).Return(assert.AnError)
+				exCtx.EXPECT().PrintText(mock.Anything, color.FgRed).Return(assert.AnError)
 			},
 			expectedErr: assert.AnError,
 		},
@@ -1004,7 +1004,7 @@ func TestBinEdit_Execute(t *testing.T) {
 				t.Helper()
 				exCtx := core.NewMockExecutionContext(t)
 				exCtx.EXPECT().BinaryMode("").Return("abc", nil)
-				exCtx.EXPECT().Print(
+				exCtx.EXPECT().PrintText(
 					"Invalid binary request: abc (invalid base64: illegal base64 data at input byte 0)\n", color.FgRed,
 				).Return(nil)
 
@@ -1017,7 +1017,7 @@ func TestBinEdit_Execute(t *testing.T) {
 				t.Helper()
 				exCtx := core.NewMockExecutionContext(t)
 				exCtx.EXPECT().BinaryMode("").Return("abc", nil)
-				exCtx.EXPECT().Print(mock.Anything, color.FgRed).Return(assert.AnError)
+				exCtx.EXPECT().PrintText(mock.Anything, color.FgRed).Return(assert.AnError)
 
 				return exCtx
 			},
