@@ -231,17 +231,29 @@ func TestCLI_Run_CtrlCThatClosesConnectionIsExit(t *testing.T) {
 		return nil, err
 	})
 
+	exit := executerFunc(func(ExecutionContext) (Executer, error) { return nil, ErrExit })
+
 	tests := []struct {
 		name     string
 		commands []Executer
+		// mayExit tells that the run loop may take the pending Ctrl+C before it sees the cancelled context.
+		// Both are ready then, and select picks one at random.
+		mayExit bool
 	}{
-		{name: "after the last command", commands: []Executer{send}},
+		{name: "after the last command", commands: []Executer{send}, mayExit: true},
 		{name: "before another command", commands: []Executer{send, wait}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cli, wsConn, _ := newPingCLI(t)
+
+			if tt.mayExit {
+				factory := NewMockCommandFactory(t)
+				factory.EXPECT().Create("exit").Return(exit, nil).Maybe()
+
+				cli.cmdFactory = factory
+			}
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
