@@ -5,6 +5,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -61,6 +62,32 @@ func TestMacro_RunsInScriptWithArguments(t *testing.T) {
 		text(`{"to":"Alice","from":"Bob"}`),
 		text(`{"to":"Carol","from":"Dave"}`),
 	}, srv.messages())
+}
+
+func TestMacro_MatchesHostInAnyCase(t *testing.T) {
+	tests := []struct {
+		name   string
+		host   string
+		domain string
+	}{
+		{name: "capital letters in the URL", host: "LOCALHOST", domain: "localhost"},
+		{name: "capital letters in the macro file", host: "localhost", domain: "LocalHost"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, echo)
+			configDir := t.TempDir()
+
+			writeMacro(t, configDir, "greet.yaml", macroFile(tt.domain, "greet", "send hello", "wait 5"))
+
+			url := strings.Replace(srv.url, serverDomain, tt.host, 1)
+			res := runWsgetIn(t, configDir, url, "-i", writeScript(t, "greet", "exit"))
+
+			assertSuccess(t, res, "")
+			assert.Equal(t, []message{text("hello")}, srv.messages())
+		})
+	}
 }
 
 func TestMacro_ForOtherDomainIsUnknown(t *testing.T) {
