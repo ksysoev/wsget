@@ -646,3 +646,101 @@ func TestFuzzyPicker_Pick_IgnoreNonPrintableKeys(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Empty(t, result)
 }
+
+func TestFuzzyPicker_Pick_Space(t *testing.T) {
+	output := new(bytes.Buffer)
+	mockHistory := &MockHistoryRepo{}
+
+	mockHistory.On("FuzzySearch", "").Return([]history.FuzzyMatch{})
+	mockHistory.On("FuzzySearch", "a").Return([]history.FuzzyMatch{})
+	mockHistory.On("FuzzySearch", "a b").Return([]history.FuzzyMatch{
+		{Request: "a b", Score: 100},
+	})
+
+	picker := NewFuzzyPicker(output, mockHistory)
+	input := make(chan core.KeyEvent, 4)
+	picker.SetInput(input)
+
+	input <- core.KeyEvent{Rune: 'a'}
+
+	input <- core.KeyEvent{Key: core.KeySpace}
+
+	input <- core.KeyEvent{Rune: 'b'}
+
+	input <- core.KeyEvent{Key: core.KeyEnter}
+
+	result, err := picker.Pick(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, "a b", result)
+}
+
+func TestFuzzyPicker_Pick_SpacesAroundQueryDoNotHideMatches(t *testing.T) {
+	output := new(bytes.Buffer)
+	mockHistory := &MockHistoryRepo{}
+
+	mockHistory.On("FuzzySearch", "").Return([]history.FuzzyMatch{})
+	mockHistory.On("FuzzySearch", "a").Return([]history.FuzzyMatch{
+		{Request: "a", Score: 100},
+	})
+
+	picker := NewFuzzyPicker(output, mockHistory)
+	input := make(chan core.KeyEvent, 4)
+	picker.SetInput(input)
+
+	input <- core.KeyEvent{Key: core.KeySpace}
+
+	input <- core.KeyEvent{Rune: 'a'}
+
+	input <- core.KeyEvent{Key: core.KeySpace}
+
+	input <- core.KeyEvent{Key: core.KeyEnter}
+
+	result, err := picker.Pick(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, "a", result)
+	assert.Contains(t, output.String(), pickerPrompt+" a ")
+}
+
+func TestFuzzyPicker_CursorStaysAtEndOfQuery(t *testing.T) {
+	matches := []history.FuzzyMatch{
+		{Request: "get balance", Score: 100},
+		{Request: "get orders", Score: 90},
+	}
+
+	tests := []struct {
+		name        string
+		query       string
+		wantQuery   string
+		key         core.KeyEvent
+		selectedIdx int
+	}{
+		{name: "character", query: "ge", key: core.KeyEvent{Rune: 't'}, wantQuery: "get"},
+		{name: "space", query: "get", key: core.KeyEvent{Key: core.KeySpace}, wantQuery: "get "},
+		{name: "backspace", query: "get", key: core.KeyEvent{Key: core.KeyBackspace}, wantQuery: "ge"},
+		{name: "clear query", query: "get", key: core.KeyEvent{Key: core.KeyCtrlU}, wantQuery: ""},
+		{name: "arrow down", query: "get", key: core.KeyEvent{Key: core.KeyArrowDown}, wantQuery: "get"},
+		{name: "arrow up", query: "get", key: core.KeyEvent{Key: core.KeyArrowUp}, selectedIdx: 1, wantQuery: "get"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := new(bytes.Buffer)
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", strings.TrimSpace(tt.wantQuery)).Return(matches)
+
+			picker := NewFuzzyPicker(output, mockHistory)
+			state := &pickerState{query: tt.query, selectedIdx: tt.selectedIdx}
+
+			_, done, err := picker.handlePickerKey(tt.key, state)
+
+			assert.NoError(t, err)
+			assert.False(t, done)
+			assert.Equal(t, tt.wantQuery, state.query)
+			// The position after the query is saved before the selection is drawn and restored after it.
+			assert.Contains(t, output.String(), "\r"+pickerPrompt+tt.wantQuery+"\0337")
+			assert.True(t, strings.HasSuffix(output.String(), "\0338"), "output: %q", output)
+		})
+	}
+}
