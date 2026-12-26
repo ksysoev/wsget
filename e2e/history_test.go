@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/creack/pty"
@@ -119,7 +121,7 @@ func TestHistory_FuzzySearchShowsNoMatches(t *testing.T) {
 
 	// The line stays until Enter closes the picker: in between, the cursor only goes back to the end of the query.
 	term.press(t, keyEnter)
-	term.waitFor(t, "No matches\x1b[0m\r\n\x1b[2A\rfuzzy> zzz\r\x1b[K\x1b[J")
+	term.waitFor(t, "No matches\x1b[0m\x1b[1A\rfuzzy> zzz\r\x1b[K\x1b[J")
 
 	term.quit(t, keyCtrlC)
 	assert.Empty(t, srv.messages())
@@ -142,7 +144,7 @@ func TestHistory_FuzzySearchFitsInTerminalRow(t *testing.T) {
 	// Both lines leave the last column free, so the picker is one row for the query and one for the match.
 	// The query shows its end, where the cursor is.
 	query := "fuzzy> ..." + request[len(request)-29:]
-	term.waitFor(t, query+"\r\n\x1b[7m> subscribe trades and orders of eve...\x1b[0m\r\n\x1b[2A\r"+query+"\x1b7")
+	term.waitFor(t, query+"\r\n\x1b[7m> subscribe trades and orders of eve...\x1b[0m\x1b[1A\r"+query+"\x1b7")
 
 	// The whole request is selected, not only the part on the screen.
 	term.press(t, keyEnter)
@@ -152,6 +154,63 @@ func TestHistory_FuzzySearchFitsInTerminalRow(t *testing.T) {
 
 	term.quit(t, keyEsc)
 	assert.Equal(t, []message{text(request)}, srv.messages())
+}
+
+func TestHistory_FuzzySearchFitsInTerminalHeight(t *testing.T) {
+	const (
+		keyDown      = "\x1b[B"
+		keyBackspace = "\x7f"
+		requests     = 15
+		shown        = 7
+	)
+
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	saved := make([]string, requests)
+	for i := range saved {
+		saved[i] = fmt.Sprintf("request %02d", i+1)
+	}
+
+	saveRequests(t, configDir, saved...)
+
+	// The newest request is the best match.
+	slices.Reverse(saved)
+
+	// list is what the search shows under the query: the prompt and the query take two of the ten rows.
+	list := "\r\n\x1b[7m> " + saved[0] + "\x1b[0m\r\n"
+	for _, request := range saved[1:shown] {
+		list += "  " + request + "\r\n"
+	}
+
+	// The cursor goes back to the query over exactly the rows that were written, so the terminal has not scrolled.
+	list += "\x1b[90m... and 8 more\x1b[0m\x1b[8A\r"
+
+	term := startEditorIn(t, configDir, srv.url)
+	require.NoError(t, pty.Setsize(term.tty, &pty.Winsize{Rows: 10, Cols: 40}))
+
+	term.press(t, keyCtrlR)
+	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> "+list+"fuzzy> ")
+	term.press(t, "r")
+	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> r\r\n")
+	term.waitFor(t, "... and 8 more\x1b[0m\x1b[8A\rfuzzy> r\x1b7")
+	term.press(t, keyBackspace)
+	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> "+list+"fuzzy> \x1b7")
+	term.waitFor(t, "\x1b8")
+
+	// Down stops at the last visible match, and Enter picks it.
+	for range shown {
+		term.press(t, keyDown)
+		term.waitFor(t, "\x1b8")
+	}
+
+	term.press(t, keyEnter)
+	term.waitFor(t, "\r\x1b[K\x1b[J"+saved[shown-1])
+	term.pressEnter(t)
+	term.waitForReply(t, saved[shown-1])
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text(saved[shown-1])}, srv.messages())
 }
 
 func TestHistory_TabCompletesWord(t *testing.T) {
