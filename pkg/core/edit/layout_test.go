@@ -543,6 +543,7 @@ func TestContent_ScreenShowsText(t *testing.T) {
 
 						want := showContent(t, columns, prompt, c.text, c.pos)
 						want.showOnly(c.view.top, c.layout().end(c.text).row+1, height)
+
 						context := fmt.Sprintf("%s of %q at %d wrote %q", op.name, before, pos, output)
 
 						require.Equal(t, want.String(), s.String(), context)
