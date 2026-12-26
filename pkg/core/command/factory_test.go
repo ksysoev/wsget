@@ -239,6 +239,13 @@ func TestFactory_Create(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "sendbin command with invalid base64",
+			raw:     "sendbin abc",
+			macro:   nil,
+			want:    nil,
+			wantErr: true,
+		},
+		{
 			name:    "print command with RequestBinary type",
 			raw:     "print RequestBinary dGVzdA==",
 			macro:   nil,

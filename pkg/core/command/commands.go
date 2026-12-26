@@ -77,7 +77,7 @@ func NewSendBinary(request string) *SendBinary {
 
 // Execute sends the binary request using the WebSocket connection and returns a PrintMsg to print the response message.
 func (c *SendBinary) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
-	data, err := base64.StdEncoding.DecodeString(c.request)
+	data, err := decodeBase64(c.request)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode base64 request: %w", err)
 	}
@@ -88,6 +88,17 @@ func (c *SendBinary) Execute(exCtx core.ExecutionContext) (core.Executer, error)
 	}
 
 	return NewPrintMsg(core.Message{Type: core.RequestBinary, Data: c.request}), nil
+}
+
+// decodeBase64 decodes the base64 text of a binary request.
+// It returns ErrInvalidBase64 if the text is not valid base64.
+func decodeBase64(text string) ([]byte, error) {
+	data, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		return nil, &ErrInvalidBase64{Err: err}
+	}
+
+	return data, nil
 }
 
 type PrintMsg struct {
@@ -232,6 +243,9 @@ func NewBinEdit() *BinEdit {
 
 // Execute executes the BinEdit command and returns a core.Executer and an error.
 // It prompts the user to enter binary data in the binary editor and returns a SendBinary command.
+// If the text is not valid base64, it prints the text with the reason and returns no command
+// and no error, so a typo doesn't end the session.
+// It returns an error if the binary editor fails or the message can't be printed.
 func (c *BinEdit) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
 	req, err := exCtx.BinaryMode("")
 	if err != nil {
@@ -239,6 +253,14 @@ func (c *BinEdit) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
 	}
 
 	if req == "" {
+		return nil, nil
+	}
+
+	if _, err := decodeBase64(req); err != nil {
+		if printErr := exCtx.Print(fmt.Sprintf("Invalid binary request: %s (%s)\n", req, err), color.FgRed); printErr != nil {
+			return nil, fmt.Errorf("failed to print error message: %w", printErr)
+		}
+
 		return nil, nil
 	}
 

@@ -1,6 +1,10 @@
 package command
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 func TestUnknownCommand_Error(t *testing.T) {
 	command := "test"
@@ -105,4 +109,11 @@ func TestInvalidRepeatCommand_Error(t *testing.T) {
 	if got := err.Error(); got != want {
 		t.Errorf("Error() = %v, want %v", got, want)
 	}
+}
+
+func TestErrInvalidBase64(t *testing.T) {
+	err := &ErrInvalidBase64{Err: assert.AnError}
+
+	assert.EqualError(t, err, "invalid base64: "+assert.AnError.Error())
+	assert.ErrorIs(t, err, assert.AnError)
 }

@@ -1,5 +1,7 @@
 package command
 
+import "fmt"
+
 const errEmptyCommandMsg = "empty command"
 
 type ErrUnknownCommand struct {
@@ -78,4 +80,19 @@ type ErrInvalidRepeatCommand struct{}
 
 func (e ErrInvalidRepeatCommand) Error() string {
 	return "invalid repeat command"
+}
+
+// ErrInvalidBase64 is returned when the text of a binary request is not valid base64.
+type ErrInvalidBase64 struct {
+	Err error
+}
+
+// Error returns the message with the reason the text can't be decoded.
+func (e ErrInvalidBase64) Error() string {
+	return fmt.Sprintf("invalid base64: %v", e.Err)
+}
+
+// Unwrap returns the decoding error.
+func (e ErrInvalidBase64) Unwrap() error {
+	return e.Err
 }

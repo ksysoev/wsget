@@ -74,9 +74,16 @@ func createSend(parts []string) (core.Executer, error) {
 	return NewSend(parts[1]), nil
 }
 
+// createSendBinary creates a SendBinary command from the parts of a raw sendbin command.
+// It returns an error if the request is missing or is not valid base64, so invalid text is
+// reported as an invalid command instead of failing when the command runs.
 func createSendBinary(parts []string) (core.Executer, error) {
 	if len(parts) == 1 {
 		return nil, &ErrEmptyRequest{}
+	}
+
+	if _, err := decodeBase64(parts[1]); err != nil {
+		return nil, err
 	}
 
 	return NewSendBinary(parts[1]), nil

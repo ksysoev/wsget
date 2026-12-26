@@ -142,7 +142,7 @@ Use Enter to input request and send it, Ctrl+C to exit
 | --- |---|
 | **Esc** / **Ctrl + C** / **Ctrl + D** | Disconnect from the server. |
 | **Enter** | Enter request editing mode. |
-| **Ctrl + B** | Enter binary editor mode to compose and send a binary WebSocket message. |
+| **Ctrl + B** | Enter binary editor mode to compose and send a binary WebSocket message. Invalid base64 prints an error and the session goes on. |
 | **Ctrl + L** | Clear the terminal and redisplay the welcome message. |
 | **:** | Enter command mode to execute a specific command. An invalid command prints an error and the session goes on. |
 
