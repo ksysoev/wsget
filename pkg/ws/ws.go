@@ -168,6 +168,7 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // The error of a failed attempt shows a URL only without credentials, query string and fragment, because these can hold secrets.
 // A path that contains an @ is shown as *** up to its last @, because it can hold credentials too.
 // If the query string or the fragment contains an @, the whole path is shown as ***, for the same reason.
+// The same holds if the query string or the fragment of an earlier address in a chain of redirects contains an @.
 // The scheme is shown as ws or wss if the URL given to New has one of these, also after a redirect, and as http or https otherwise.
 // The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
@@ -193,7 +194,7 @@ func (c *Connection) Connect(ctx context.Context) error {
 	}
 
 	if err != nil {
-		err = handleError(redactURLError(err, c.url.Scheme, recorder.last))
+		err = handleError(redactURLError(err, c.url.Scheme, recorder.urls))
 		if err != nil {
 			return fmt.Errorf("failed to dial WebSocket: %w", err)
 		}

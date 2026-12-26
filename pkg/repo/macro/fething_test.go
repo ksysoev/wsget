@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -628,6 +629,223 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			assert.NoFileExists(t, path)
 		})
 	}
+}
+
+// roundTripFunc is a function that serves as an http.RoundTripper.
+type roundTripFunc func(req *http.Request) (*http.Response, error)
+
+// RoundTrip calls f.
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestDownload_HidesPathAfterRedirect(t *testing.T) {
+	// The first address has an @ in its fragment, and one more redirect than allowed follows.
+	tooMany := slices.Repeat([]string{"http://example.com/en:SECRET"}, maxRedirects+1)
+	tooMany[0] += "#SECRET@example.org/m.yaml"
+
+	tests := []struct {
+		cause    error
+		name     string
+		expected string
+		// reason is the text of the error after the address.
+		reason string
+		// urls are the addresses of the chain: each but the last redirects to the next one, and the last one fails.
+		urls []string
+	}{
+		{
+			name: "fragment dropped",
+			urls: []string{
+				"http://example.com/en:SECRET#SECRET@example.org/feed",
+				"https://example.com/en:SECRET",
+			},
+			expected: "https://example.com/***",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "query string dropped",
+			urls: []string{
+				"http://example.com/en:SECRET?SECRET@example.org/feed",
+				"https://example.com/en:SECRET",
+			},
+			expected: "https://example.com/***",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "relative address",
+			urls: []string{
+				"http://example.com/en:SECRET#SECRET@example.org/feed",
+				"/en:SECRET/",
+			},
+			expected: "http://example.com/***",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "@ only in the first of several",
+			urls: []string{
+				"http://example.com/en:SECRET#SECRET@example.org/feed",
+				"http://example.com/a",
+				"http://example.net/b",
+			},
+			expected: "http://example.net/***",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "@ only in the middle",
+			urls: []string{
+				"http://example.com/a",
+				"http://example.com/en:SECRET?SECRET@example.org/feed",
+				"http://example.net/SECRET",
+			},
+			expected: "http://example.net/***",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "@ in the path of the last address too",
+			urls: []string{
+				"http://example.com/en:SECRET?SECRET@example.org/feed",
+				"http://example.com/en:SECRET@SECRET",
+			},
+			expected: "http://example.com/***",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "no @",
+			urls: []string{
+				"http://example.com/a?t=SECRET#SECRET",
+				"http://example.com/b",
+			},
+			expected: "http://example.com/b",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "percent-encoded @",
+			urls: []string{
+				"http://example.com/a?t=SECRET%40x#SECRET%40x",
+				"http://example.com/b",
+			},
+			expected: "http://example.com/b",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "@ only in the path of the last address",
+			urls: []string{
+				"http://example.com/a",
+				"http://example.com/SECRET@example.org/feed",
+			},
+			expected: "http://example.com/***@example.org/feed",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "@ only in the path of the first address",
+			urls: []string{
+				"http://example.com/pkg@1.0/feed",
+				"http://example.com/b",
+			},
+			expected: "http://example.com/b",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "empty path",
+			urls: []string{
+				"http://example.com/a?t=SECRET@x",
+				"http://example.net",
+			},
+			expected: "http://example.net",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "only a slash",
+			urls: []string{
+				"http://example.com/a#SECRET@x",
+				"http://example.net/",
+			},
+			expected: "http://example.net/",
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name: "refused redirect from https to http",
+			urls: []string{
+				"https://example.com/en:SECRET?SECRET@example.org/m.yaml",
+				"http://example.com/en:SECRET",
+			},
+			expected: "http://example.com/***",
+			cause:    errInsecureRedirect,
+		},
+		{
+			name:     "too many redirects",
+			urls:     tooMany,
+			expected: "http://example.com/***",
+			reason:   "stopped after 10 redirects",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			original := http.DefaultTransport
+
+			t.Cleanup(func() { http.DefaultTransport = original })
+
+			requests := 0
+
+			// The addresses do not exist: this answers in place of their servers.
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+
+				if requests == len(tt.urls) {
+					return nil, syscall.ECONNREFUSED
+				}
+
+				header := http.Header{"Location": {tt.urls[requests]}}
+
+				return &http.Response{StatusCode: http.StatusFound, Header: header, Body: http.NoBody, Request: req}, nil
+			})
+
+			path := filepath.Join(t.TempDir(), "macro.yaml")
+
+			err := Download(context.Background(), path, tt.urls[0])
+
+			reason := tt.reason
+			if tt.cause != nil {
+				require.ErrorIs(t, err, tt.cause)
+
+				reason = tt.cause.Error()
+			}
+
+			require.EqualError(t, err, `fail to download macro: Get "`+tt.expected+`": `+reason)
+			assert.NotContains(t, err.Error(), "SECRET")
+			assert.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestDownload_AcceptsAtSignThroughRedirect(t *testing.T) {
+	urls := make(chan string, 2)
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		urls <- r.URL.String()
+
+		if r.URL.Path == "/first.yaml" {
+			http.Redirect(w, r, "/last.yaml?email=c@d.com", http.StatusFound)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n")
+	}))
+	t.Cleanup(httpServ.Close)
+
+	path := filepath.Join(t.TempDir(), "macro.yaml")
+
+	require.NoError(t, Download(context.Background(), path, httpServ.URL+"/first.yaml?email=a@b.com#a@b.com"))
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "source: "+httpServ.URL+"/first.yaml\n")
+
+	require.Len(t, urls, 2)
+	assert.Equal(t, "/first.yaml?email=a@b.com", <-urls)
+	assert.Equal(t, "/last.yaml?email=c@d.com", <-urls)
 }
 
 func TestDownload_KeepsEncodedUserNameOutOfErrors(t *testing.T) {

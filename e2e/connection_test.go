@@ -125,6 +125,29 @@ func TestConnect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 	}
 }
 
+func TestConnect_KeepsURLSecretsOutOfErrorsAfterRedirect(t *testing.T) {
+	// Nothing listens on this address, so it refuses connections.
+	const refused = "127.0.0.1:1"
+
+	for _, separator := range []string{"?", "#"} {
+		t.Run("password with a slash and a "+separator, func(t *testing.T) {
+			url := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				// The same path, without the query string or fragment.
+				http.Redirect(w, r, "http://"+refused+"/alice:PASS", http.StatusFound)
+			})
+
+			res := runWsget(t, "ws"+strings.TrimPrefix(url, "http")+"/alice:PASS"+separator+"WORD@example.com/feed", "-r", "x")
+
+			assert.Equal(t, 1, res.exitCode, res.output())
+			assert.Contains(t, res.stderr, `Get "ws://`+refused+`/***": dial tcp `+refused+`: `)
+
+			for _, secret := range []string{"alice", "PASS", "WORD"} {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+		})
+	}
+}
+
 func TestConnect_KeepsHeaderSecretsOutOfErrors(t *testing.T) {
 	tests := []struct {
 		name   string
