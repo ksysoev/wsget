@@ -7,6 +7,7 @@ import (
 	endian "encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,9 @@ import (
 
 // unknownTerm is a terminal that no system describes and wsget has no built-in keys for.
 const unknownTerm = "wsget-e2e"
+
+// noEntryWarning is what wsget prints when it starts in unknownTerm without a terminfo entry.
+const noEntryWarning = `Warning: no terminfo entry for "` + unknownTerm + `", some keys may not work` + "\r\n"
 
 // The numbers of string capabilities in a terminfo entry, as in term.h of ncurses.
 const (
@@ -113,15 +117,93 @@ func TestTerminfo_EntryOutsideTerminfoVariable(t *testing.T) {
 
 	term.quit(t, keyEsc)
 	assert.Equal(t, []message{text("hello")}, srv.messages())
+	assert.NotContains(t, term.stdout.String(), "Warning")
 }
 
-func TestTerminfo_NoEntryFails(t *testing.T) {
-	srv := startHangingServer(t)
+func TestTerminfo_NoEntryStartsWithWarning(t *testing.T) {
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
 
-	term := startTerminal(t, []string{"TERM=" + unknownTerm, "TERMINFO=" + t.TempDir(), "TERMINFO_DIRS="}, srv.url)
-	res := term.wait(t)
+	saveRequests(t, configDir, "older", "newer")
 
-	assert.Equal(t, 1, res.exitCode, res.output())
-	// In a terminal, stderr is part of stdout: the error must be all there is.
-	assert.Regexp(t, `^Error: keyboard input failed: [^\r\n]*unsupported terminal\r\n$`, res.stdout)
+	term := startEditor(t, srv.url,
+		"WSGET_CONFIG_DIR="+configDir, "TERM="+unknownTerm, "TERMINFO="+t.TempDir(), "TERMINFO_DIRS=")
+
+	term.press(t, keyUp)
+	term.waitFor(t, "newer")
+	term.press(t, keyUp)
+	term.waitFor(t, "older")
+	term.press(t, "\x1b[B")
+	term.waitFor(t, "newer")
+	term.press(t, "\x1b[D")
+	term.waitFor(t, "\b")
+	term.press(t, "\x1b[D")
+	term.waitFor(t, "\b")
+	term.press(t, "\x1b[C")
+	term.waitFor(t, "e")
+	term.press(t, "\x1b[3~")
+	term.waitFor(t, "\rnewe\rnewe")
+	term.press(t, "X")
+	term.waitFor(t, "X")
+	term.pressEnter(t)
+	term.waitForReply(t, "neweX")
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text("neweX")}, srv.messages())
+	assert.Equal(t, 1, strings.Count(term.stdout.String(), noEntryWarning), term.stdout.String())
+}
+
+func TestTerminfo_NoWarning(t *testing.T) {
+	tests := []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{name: "built-in keys", env: []string{"TERM=xterm-unknown"}},
+		{name: "no keyboard input", env: []string{"TERM=" + unknownTerm}, args: []string{"--no-input"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, echo)
+
+			env := append([]string{"TERMINFO=" + t.TempDir(), "TERMINFO_DIRS="}, tt.env...)
+			term := startTerminal(t, env, append(tt.args, srv.url, "-r", "hello", "-w", "5")...)
+			res := term.wait(t)
+
+			assert.Equal(t, 0, res.exitCode, res.output())
+			assert.Contains(t, res.stdout, "hello")
+			assert.NotContains(t, res.stdout, "Warning")
+		})
+	}
+}
+
+func TestTerminfo_BrokenSetupFails(t *testing.T) {
+	damaged := writeTerminfo(t, nil)
+	breakTerminfo(t, damaged)
+
+	tests := []struct {
+		name string
+		env  []string
+	}{
+		{name: "TERM is not set", env: []string{"TERM="}},
+		{name: "damaged in TERMINFO", env: []string{"TERM=" + unknownTerm, "TERMINFO=" + damaged, "TERMINFO_DIRS="}},
+		{
+			name: "damaged outside TERMINFO",
+			env:  []string{"TERM=" + unknownTerm, "TERMINFO=" + t.TempDir(), "TERMINFO_DIRS=" + damaged},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startHangingServer(t)
+
+			term := startTerminal(t, tt.env, srv.url)
+			res := term.wait(t)
+
+			assert.Equal(t, 1, res.exitCode, res.output())
+			// In a terminal, stderr is part of stdout: the error must be all there is.
+			assert.Regexp(t, `^Error: keyboard input failed: [^\r\n]*\r\n$`, res.stdout)
+		})
+	}
 }

@@ -3,7 +3,9 @@ package input
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -133,44 +135,105 @@ func TestKeyboard_Run_PassesKeys(t *testing.T) {
 }
 
 func TestOpenKeyboard(t *testing.T) {
-	const dir = "/terminfo/of/another/terminal"
+	const (
+		dir     = "/terminfo/of/another/terminal"
+		term    = "wsget\x1b"
+		warning = "Warning: no terminfo entry for \"wsget\\x1b\", some keys may not work\n"
+	)
+
+	// environment is what a call of open sees.
+	type environment struct{ term, terminfo string }
 
 	errFirst := errors.New("first")
 	errSecond := errors.New("second")
+	errMissing := fmt.Errorf("wrapped: %w", keyboard.ErrNoTerminfo)
+
+	inDir := environment{term: term, terminfo: dir}
+	outsideDir := environment{term: term}
 
 	tests := []struct {
-		wantErr  error
-		name     string
-		terminfo string
-		results  []error
-		wantSeen []string
+		wantErr     error
+		name        string
+		terminfo    string
+		wantWarning string
+		results     []error
+		wantSeen    []environment
 	}{
-		{name: "opens at once", terminfo: dir, results: []error{nil}, wantSeen: []string{dir}},
-		{name: "opens without TERMINFO", terminfo: dir, results: []error{errFirst, nil}, wantSeen: []string{dir, ""}},
+		{name: "opens at once", terminfo: dir, results: []error{nil}, wantSeen: []environment{inDir}},
+		{
+			name:     "opens without TERMINFO",
+			terminfo: dir,
+			results:  []error{errMissing, nil},
+			wantSeen: []environment{inDir, outsideDir},
+		},
 		{
 			name:     "fails without TERMINFO too",
 			terminfo: dir,
 			results:  []error{errFirst, errSecond},
-			wantSeen: []string{dir, ""},
+			wantSeen: []environment{inDir, outsideDir},
 			wantErr:  errSecond,
 		},
-		{name: "TERMINFO is not set", results: []error{errFirst}, wantSeen: []string{""}, wantErr: errFirst},
+		{
+			name:     "damaged in TERMINFO and missing elsewhere",
+			terminfo: dir,
+			results:  []error{errFirst, errMissing},
+			wantSeen: []environment{inDir, outsideDir},
+			wantErr:  errFirst,
+		},
+		{
+			name:     "missing in TERMINFO and damaged elsewhere",
+			terminfo: dir,
+			results:  []error{errMissing, errSecond},
+			wantSeen: []environment{inDir, outsideDir},
+			wantErr:  errSecond,
+		},
+		{
+			name:     "TERMINFO is not set",
+			results:  []error{errFirst},
+			wantSeen: []environment{outsideDir},
+			wantErr:  errFirst,
+		},
+		{
+			name:        "missing everywhere",
+			terminfo:    dir,
+			results:     []error{errMissing, errMissing, nil},
+			wantSeen:    []environment{inDir, outsideDir, {term: fallbackTerm, terminfo: dir}},
+			wantWarning: warning,
+		},
+		{
+			name:        "missing and TERMINFO is not set",
+			results:     []error{errMissing, nil},
+			wantSeen:    []environment{outsideDir, {term: fallbackTerm}},
+			wantWarning: warning,
+		},
+		{
+			name:     "fails with the keys of xterm too",
+			results:  []error{errMissing, errSecond},
+			wantSeen: []environment{outsideDir, {term: fallbackTerm}},
+			wantErr:  errSecond,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TERM", term)
 			t.Setenv("TERMINFO", tt.terminfo)
 
-			var seen []string
+			var (
+				seen     []environment
+				warnings strings.Builder
+			)
 
 			err := openKeyboard(func() error {
-				seen = append(seen, os.Getenv("TERMINFO"))
+				seen = append(seen, environment{term: os.Getenv("TERM"), terminfo: os.Getenv("TERMINFO")})
 
 				return tt.results[len(seen)-1]
-			})
+			}, &warnings)
 
 			assert.Equal(t, tt.wantErr, err)
 			assert.Equal(t, tt.wantSeen, seen)
+			assert.Equal(t, tt.wantWarning, warnings.String())
+			assert.Equal(t, term, os.Getenv("TERM"))
 			assert.Equal(t, tt.terminfo, os.Getenv("TERMINFO"))
 		})
 	}

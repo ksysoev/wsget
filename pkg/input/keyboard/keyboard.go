@@ -106,6 +106,10 @@ var (
 	busy        = make(chan bool)
 )
 
+// ErrNoTerminfo is returned by GetKeys if there is no terminfo entry for the terminal in TERM and no built-in keys fit it.
+// An entry that exists but is damaged gives another error.
+var ErrNoTerminfo = errors.New("no terminfo entry for the terminal")
+
 // IsStarted reports whether the keyboard is open. It returns false if the answer takes longer than timeout.
 func IsStarted(timeout time.Duration) bool {
 	select {
@@ -117,7 +121,7 @@ func IsStarted(timeout time.Duration) bool {
 }
 
 // GetKeys opens the keyboard and returns the channel with the pressed keys, which buffers up to bufferSize of them.
-// It returns an error if there is no terminal, or if its keys are not known. Call Close to restore the terminal.
+// It returns an error if there is no terminal, or if its keys are not known, see ErrNoTerminfo. Call Close to restore the terminal.
 func GetKeys(bufferSize int) (<-chan KeyEvent, error) {
 	if IsStarted(time.Millisecond * 1) {
 		if cap(inputComm) == bufferSize {

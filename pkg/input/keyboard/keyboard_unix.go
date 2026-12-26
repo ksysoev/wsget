@@ -46,6 +46,10 @@ func initConsole() (err error) {
 
 	err = setupTerm()
 	if err != nil {
+		// The caller may try again with another terminfo entry.
+		_ = out.Close()
+		_ = unix.Close(in)
+
 		return fmt.Errorf("failed to read terminfo data: %w", err)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/ksysoev/wsget/pkg/core"
@@ -16,6 +17,8 @@ const (
 	// closeAttempts is how often Close asks the keyboard package to close the keyboard. A failed attempt takes a millisecond,
 	// so Close gives up after about a second. On a busy machine a few attempts are enough.
 	closeAttempts = 1000
+	// fallbackTerm is the terminal whose keys are used if the current one is not known. The keyboard package has them built in.
+	fallbackTerm = "xterm"
 )
 
 // errNotOpen is returned by Run if the keyboard was not opened before.
@@ -47,10 +50,11 @@ func NewKeyboard(handler KeyHandler) *Keyboard {
 }
 
 // Open starts reading the keyboard, and keeps the first keys for Run. It returns an error if there is no terminal
-// or its keys are not known. It may change the environment for a moment, so call it before starting goroutines.
+// or its description is damaged or not set. If there is no description of the terminal, it uses the keys of xterm
+// and writes a warning to warnings. It may change the environment for a moment, so call it before starting goroutines.
 // In some terminals, such as tmux and Ghostty, it also turns on application mode for the arrow keys, until Close.
-func (k *Keyboard) Open() error {
-	return openKeyboard(k.tryOpen)
+func (k *Keyboard) Open(warnings io.Writer) error {
+	return openKeyboard(k.tryOpen, warnings)
 }
 
 // tryOpen opens the keyboard with the terminfo entry that the environment leads to at the moment.
@@ -168,30 +172,58 @@ func writeToTerminal(code string) error {
 }
 
 // openKeyboard calls open, which must read the description of the terminal the way keyboard.GetKeys does.
-// That function searches only the directory in TERMINFO if it is set, but the directory may lack the current terminal:
-// Ghostty, for example, sets it to a directory with only its own entries, and tmux inside it changes TERM.
-// So if open fails, it is called once more without TERMINFO, which makes it search the other standard directories.
-// TERMINFO has its original value again when openKeyboard returns. The error is that of the last call.
-func openKeyboard(open func() error) (err error) {
-	err = open()
-	if err == nil {
-		return nil
-	}
-
-	dir := os.Getenv(terminfoEnv)
-	if dir == "" {
+// If the terminal has no terminfo entry in any directory, it is called once more with the keys of xterm, which most
+// terminals send. If that works, a warning that names the terminal goes to warnings.
+func openKeyboard(open func() error, warnings io.Writer) error {
+	err := openWithEntry(open)
+	if !errors.Is(err, keyboard.ErrNoTerminfo) {
 		return err
 	}
 
-	if unsetErr := os.Unsetenv(terminfoEnv); unsetErr != nil {
+	if err := withEnv(termEnv, fallbackTerm, open); err != nil {
 		return err
+	}
+
+	// The session works without the warning, so a failure to write it does not matter.
+	_, _ = fmt.Fprintf(warnings, "Warning: no terminfo entry for %q, some keys may not work\n", os.Getenv(termEnv))
+
+	return nil
+}
+
+// openWithEntry calls open so that it finds the terminfo entry of the terminal in any of the standard directories.
+// The function keyboard.GetKeys searches only the directory in TERMINFO if it is set, but the directory may lack
+// the current terminal: Ghostty, for example, sets it to a directory with only its own entries, and tmux inside it
+// changes TERM. So if open fails, it is called once more without TERMINFO, which makes it search the other directories.
+// The error is that of the last call, unless that one found no entry: then the first error tells more, for example
+// that the entry in TERMINFO is damaged.
+func openWithEntry(open func() error) error {
+	err := open()
+	if err == nil || os.Getenv(terminfoEnv) == "" {
+		return err
+	}
+
+	// The keyboard package takes an empty TERMINFO for one that is not set.
+	if retryErr := withEnv(terminfoEnv, "", open); !errors.Is(retryErr, keyboard.ErrNoTerminfo) {
+		return retryErr
+	}
+
+	return err
+}
+
+// withEnv calls run while the environment variable name, which must be set, has the given value.
+// The variable has its original value again when withEnv returns.
+func withEnv(name, value string, run func() error) (err error) {
+	original := os.Getenv(name)
+
+	if err := os.Setenv(name, value); err != nil {
+		return fmt.Errorf("failed to change %s: %w", name, err)
 	}
 
 	defer func() {
-		if setErr := os.Setenv(terminfoEnv, dir); setErr != nil && err == nil {
-			err = fmt.Errorf("failed to restore %s: %w", terminfoEnv, setErr)
+		if setErr := os.Setenv(name, original); setErr != nil && err == nil {
+			err = fmt.Errorf("failed to restore %s: %w", name, setErr)
 		}
 	}()
 
-	return open()
+	return run()
 }
