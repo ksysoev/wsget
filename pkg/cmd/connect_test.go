@@ -250,7 +250,11 @@ func TestInitRunOptions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			opts, err := initRunOptions(tt.args, tt.inputEnabled, false)
+			opts, outputFile, err := initRunOptions(tt.args, tt.inputEnabled, false)
+			if outputFile != nil {
+				defer func() { _ = outputFile.Close() }()
+			}
+
 			if tt.expectError {
 				assert.Error(t, err)
 			} else {
@@ -442,13 +446,129 @@ func TestRunConnectCmd_NoURL(t *testing.T) {
 }
 
 func TestInitRunOptions_Interactive(t *testing.T) {
-	opts, err := initRunOptions(&flags{}, true, true)
+	opts, _, err := initRunOptions(&flags{}, true, true)
 	assert.NoError(t, err)
 	assert.True(t, opts.Interactive)
 
-	opts, err = initRunOptions(&flags{}, false, false)
+	opts, _, err = initRunOptions(&flags{}, false, false)
 	assert.NoError(t, err)
 	assert.False(t, opts.Interactive)
+}
+
+func TestRunConnectCmd_OutputFile(t *testing.T) {
+	const previous = "a capture of an earlier run that is longer than the new one\n"
+
+	echo := httptest.NewServer(createEchoWSHandler())
+	defer echo.Close()
+
+	silent := httptest.NewServer(createPushWSHandler())
+	defer silent.Close()
+
+	// refusing answers the handshake with an ordinary HTTP response, so the connection is never established.
+	refusing := httptest.NewServer(http.NotFoundHandler())
+	defer refusing.Close()
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		ctx      context.Context
+		name     string
+		url      string
+		request  string
+		expected string
+		wait     int
+		wantErr  bool
+	}{
+		{
+			name:     "server is down",
+			ctx:      context.Background(),
+			url:      closedPortURL(t),
+			wait:     -1,
+			expected: previous,
+			wantErr:  true,
+		},
+		{
+			name:     "handshake is refused",
+			ctx:      context.Background(),
+			url:      "ws://" + refusing.Listener.Addr().String(),
+			wait:     -1,
+			expected: previous,
+			wantErr:  true,
+		},
+		{
+			name:     "cancelled before the connection is established",
+			ctx:      cancelled,
+			url:      "ws://" + echo.Listener.Addr().String(),
+			wait:     -1,
+			expected: previous,
+		},
+		{
+			name:     "session overwrites the file",
+			ctx:      context.Background(),
+			url:      "ws://" + echo.Listener.Addr().String(),
+			request:  "ping",
+			wait:     5,
+			expected: "ping\n\nping\n\n",
+		},
+		{
+			name:     "session without messages empties the file",
+			ctx:      context.Background(),
+			url:      "ws://" + silent.Listener.Addr().String(),
+			wait:     -1,
+			expected: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outputFile := filepath.Join(t.TempDir(), "output.txt")
+			require.NoError(t, os.WriteFile(outputFile, []byte(previous), 0o600))
+
+			args := &flags{
+				request:      tt.request,
+				waitResponse: tt.wait,
+				noInput:      true,
+				outputFile:   outputFile,
+				configDir:    t.TempDir(),
+			}
+
+			var err error
+
+			captureOutput(t, func() {
+				ctx, cancel := context.WithTimeout(tt.ctx, 10*time.Second)
+				defer cancel()
+
+				err = runConnectCmd(ctx, args, []string{tt.url})
+			})
+
+			assert.Equal(t, tt.wantErr, err != nil, "error: %v", err)
+
+			content, err := os.ReadFile(outputFile)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, string(content))
+		})
+	}
+}
+
+func TestTruncateOutputFile(t *testing.T) {
+	t.Run("not a regular file", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
+
+		assert.NoError(t, truncateOutputFile(w))
+	})
+
+	t.Run("closed file", func(t *testing.T) {
+		f, err := os.Create(filepath.Join(t.TempDir(), "output.txt"))
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		assert.ErrorIs(t, truncateOutputFile(f), os.ErrClosed)
+	})
 }
 
 func TestRunConnectCmd_NoInputFlag(t *testing.T) {
@@ -786,6 +906,7 @@ func TestSessionError(t *testing.T) {
 	unfinished := fmt.Errorf("%w: %w", core.ErrCommandsUnfinished, cmdFailed)
 	runUnfinished := fmt.Errorf("CLI run failed: %w", unfinished)
 	runExit := fmt.Errorf("CLI run failed: %w", core.ErrExit)
+	notEmptied := errors.New("fail to truncate output file: input/output error")
 
 	tests := []struct {
 		want error
@@ -856,6 +977,20 @@ func TestSessionError(t *testing.T) {
 			name: "normal close before a run with nothing queued started",
 			end:  sessionEnd{runErr: normalClose, connErr: normalClose, cliErr: core.ErrCommandsUnfinished},
 			want: normalClose,
+		},
+		{
+			name: "output file not emptied beats a normal close with nothing queued",
+			end: sessionEnd{
+				runErr: normalClose, connErr: normalClose, cliErr: core.ErrCommandsUnfinished, outputErr: notEmptied,
+			},
+			want: notEmptied,
+		},
+		{
+			name: "output file not emptied beats a normal close with commands unfinished",
+			end: sessionEnd{
+				runErr: notEmptied, connErr: normalClose, cliErr: core.ErrCommandsUnfinished, outputErr: notEmptied, queued: true,
+			},
+			want: notEmptied,
 		},
 		{
 			name: "typed command fails before the normal close is reported",
