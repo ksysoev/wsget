@@ -73,6 +73,6 @@ func TestTerminfo_NoEntryFails(t *testing.T) {
 	res := term.wait(t)
 
 	assert.Equal(t, 1, res.exitCode, res.output())
-	assert.Contains(t, res.stdout, "keyboard input failed: ")
-	assert.Contains(t, res.stdout, "unsupported terminal")
+	// In a terminal, stderr is part of stdout: the error must be all there is.
+	assert.Regexp(t, `^Error: keyboard input failed: [^\r\n]*unsupported terminal\r\n$`, res.stdout)
 }

@@ -28,11 +28,14 @@ func NewKeyboard(handler KeyHandler) *Keyboard {
 	}
 }
 
-func (k *Keyboard) Run(ctx context.Context) error {
-	if err := openKeyboard(keyboard.Open); err != nil {
-		return err
-	}
+// Open starts reading the keyboard, and keeps the first keys for Run. It returns an error if there is no terminal
+// or its keys are not known. It may change the environment for a moment, so call it before starting goroutines.
+func (k *Keyboard) Open() error {
+	return openKeyboard(keyboard.Open)
+}
 
+// Run passes the keys to the handler until ctx is cancelled or reading fails. Call Open first.
+func (k *Keyboard) Run(ctx context.Context) error {
 	keysEvents, err := keyboard.GetKeys(KeyboardBufferSize)
 	if err != nil {
 		return err

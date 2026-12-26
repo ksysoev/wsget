@@ -190,6 +190,13 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 
 	if inputEnabled {
 		keyboard := input.NewKeyboard(keys)
+		if err := keyboard.Open(); err != nil {
+			err = fmt.Errorf("keyboard input failed: %w", err)
+			reportRunError(os.Stderr, err)
+
+			return sessionResult(err)
+		}
+
 		defer keyboard.Close()
 
 		eg.Go(func() error {
