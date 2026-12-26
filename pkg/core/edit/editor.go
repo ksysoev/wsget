@@ -57,6 +57,8 @@ func NewEditor(output io.Writer, hist HistoryRepo, isSingleLine bool, opts ...Op
 		fuzzyPicker:     NewFuzzyPicker(output, hist),
 	}
 
+	e.content.width = func() int { return terminalWidth(output) }
+
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -135,6 +137,9 @@ func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err 
 // It returns an error if the operation is interrupted or invalid input occurs.
 func (ed *Editor) handleKey(e core.KeyEvent) (next bool, res string, err error) {
 	isPasting := ed.isPasting()
+
+	// Redrawing a long text takes time, which must not count as a pause between the keys.
+	defer func() { ed.prevPressedTime = time.Now() }()
 
 	switch e.Key {
 	case core.KeyAltBackspace:
@@ -400,5 +405,14 @@ func WithOpenHook(hook func(io.Writer) error) Option {
 func WithCloseHook(hook func(io.Writer) error) Option {
 	return func(ed *Editor) {
 		ed.onClose = hook
+	}
+}
+
+// WithPrompt sets the prompt that is in the same row as the beginning of the text. The onOpen function must write it too.
+// It takes a prompt of type string, without escape codes and line breaks.
+// It returns an Option function to set the prompt.
+func WithPrompt(prompt string) Option {
+	return func(ed *Editor) {
+		ed.content.prompt = prompt
 	}
 }

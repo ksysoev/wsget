@@ -12,6 +12,7 @@ import (
 const (
 	HideCursor = "\x1b[?25l"
 	ShowCursor = "\x1b[?25h"
+	cmdPrompt  = ":"
 )
 
 type MultiMode struct {
@@ -30,6 +31,7 @@ func NewMultiMode(output io.Writer, reqHistory, cmdHistory, binHistory HistoryRe
 		true,
 		WithOpenHook(cmdEditorOpenHook),
 		WithCloseHook(cmdEditorCloseHook),
+		WithPrompt(cmdPrompt),
 	)
 
 	editMode := NewEditor(
@@ -128,7 +130,7 @@ func binaryEditorCloseHook(w io.Writer) error {
 // It takes w of type io.Writer to write initialization sequences.
 // It returns an error if writing to the provided io.Writer fails.
 func cmdEditorOpenHook(w io.Writer) error {
-	_, err := fmt.Fprint(w, ":"+ShowCursor)
+	_, err := fmt.Fprint(w, cmdPrompt+ShowCursor)
 	return err
 }
 

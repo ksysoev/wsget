@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
@@ -304,4 +306,53 @@ func TestConnecting_KeysAreKeptForEditor(t *testing.T) {
 
 	term.quit(t, keyEsc)
 	assert.Equal(t, []message{text("typed early and late")}, srv.messages())
+}
+
+func TestEditor_ClearsTextLongerThanTerminalRow(t *testing.T) {
+	const (
+		fullRow = "0123456789012345678901234567890123456789"
+		rest    = "abcdefghij"
+		// The codes that clear both rows of the text and leave the cursor at the beginning of the first one.
+		cleared = "\x1b[2K\r\x1b[1A\x1b[2K\r"
+		// The codes that clear the prompt above the text when the editor closes.
+		closed = "\x1b[1A\x1b[2K" + hideCursor
+	)
+
+	// typeLong types a text of two rows. The cursor goes to the second row as soon as the first one is full.
+	typeLong := func(t *testing.T, term *terminal) {
+		t.Helper()
+		term.press(t, fullRow+rest)
+		term.waitFor(t, fullRow+" \r"+rest)
+	}
+
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	saveRequests(t, configDir, "short")
+
+	term := startEditorIn(t, configDir, srv.url)
+	require.NoError(t, pty.Setsize(term.tty, &pty.Winsize{Rows: 24, Cols: 40}))
+
+	typeLong(t, term)
+	term.press(t, keyCtrlU)
+	term.waitFor(t, cleared)
+
+	typeLong(t, term)
+	term.press(t, keyUp)
+	term.waitFor(t, cleared+"short")
+	term.press(t, keyCtrlU)
+	term.waitFor(t, "\x1b[2K\r")
+
+	typeLong(t, term)
+	term.pressEnter(t)
+	term.waitFor(t, cleared+closed)
+	term.waitForReply(t, fullRow+rest)
+	term.open(t, keyEnter, "->")
+
+	typeLong(t, term)
+	term.press(t, keyEsc)
+	term.waitFor(t, cleared+closed)
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text(fullRow + rest)}, srv.messages())
 }
