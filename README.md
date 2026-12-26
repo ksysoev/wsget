@@ -50,6 +50,12 @@ wsget wss://ws.postman-echo.com/raw  -o output.txt
 
 An existing file is overwritten once the connection is established. If wsget fails to connect, the file keeps its content.
 
+### Control characters
+
+A message can hold control characters that act on a terminal, for example to clear the screen or to change the color of the text. On a terminal, wsget shows them as visible escapes, such as `\u001b`, so they have no effect. This covers messages, the reason the server gives for closing the connection, and the output of `-v`. Newlines and tabs stay as they are.
+
+When the output goes to a pipe or a file, plain text stays exactly as the server sent it. In JSON messages the characters U+007F to U+009F are escaped there too, which does not change the meaning. This does not apply to the file written with `-o`, where these characters stay as they are.
+
 ## CI / Headless Usage
 
 wsget automatically detects when it is running without a terminal (e.g. GitHub Actions, Docker, scripts) and disables interactive keyboard input. No extra flags are needed — the following patterns work out of the box in headless environments:

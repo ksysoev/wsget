@@ -20,6 +20,7 @@ import (
 	"github.com/ksysoev/wsget/pkg/input"
 	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/ksysoev/wsget/pkg/repo/macro"
+	"github.com/ksysoev/wsget/pkg/terminal"
 	"github.com/ksysoev/wsget/pkg/ws"
 	"github.com/spf13/cobra"
 )
@@ -165,7 +166,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 
 	editor := edit.NewMultiMode(os.Stdout, reqHistory, cmdHistory, binHistory)
 
-	client := core.NewCLI(cmdFactory, wsConn, os.Stdout, editor, formater.NewFormat())
+	client := core.NewCLI(cmdFactory, wsConn, os.Stdout, editor, formater.NewFormat(terminal.IsTerminal(os.Stdout)))
 
 	inputEnabled := !args.noInput && isatty.IsTerminal(os.Stdin.Fd())
 	uiInteractive := inputEnabled && isatty.IsTerminal(os.Stdout.Fd())
@@ -356,6 +357,8 @@ func classifyEnding(err error) ending {
 // It takes stderr of type io.Writer, where the report goes, and err of type error, the result of the session.
 // A session that ended without an error, or was cancelled or interrupted by the user, writes nothing.
 // A normal close by the server writes one neutral notice. Any other error writes one "Error: ..." line.
+// The error can hold text from the server, such as the reason for closing the connection, so its control characters
+// are escaped if stderr is a terminal.
 // The exit code is decided by sessionResult, which follows the same classification.
 func reportRunError(stderr io.Writer, err error) {
 	switch classifyEnding(err) {
@@ -363,7 +366,7 @@ func reportRunError(stderr io.Writer, err error) {
 	case endingNotice:
 		_, _ = fmt.Fprintln(stderr, "Connection closed by the server")
 	case endingFailure:
-		_, _ = fmt.Fprintln(stderr, "Error:", err)
+		_ = terminal.Fprintf(stderr, "Error: %v\n", err)
 	}
 }
 
