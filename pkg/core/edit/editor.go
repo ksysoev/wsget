@@ -77,6 +77,7 @@ func (ed *Editor) SetInput(input <-chan core.KeyEvent) {
 // Edit processes keyboard input to manipulate and return the edited content.
 // It takes a context ctx of type context.Context for cancellation and an initial buffer initBuffer of type string.
 // It returns the final edited string content or an error if input is unavailable, keyboard stream is closed, or an interrupt occurs.
+// However the editing ends, the text is cleared from the screen before the close hook runs.
 func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err error) {
 	// Store context for use in handlers
 	ed.ctx = ctx
@@ -86,6 +87,9 @@ func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err 
 	}
 
 	defer func() {
+		// An interrupt leaves the text on the screen, and the close hook expects the cursor where the open hook left it.
+		_, _ = fmt.Fprint(ed.output, ed.content.Clear())
+
 		if closeErr := ed.onClose(ed.output); err == nil && closeErr != nil {
 			err = fmt.Errorf("failed to execute close hook: %w", closeErr)
 		}

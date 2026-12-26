@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -123,6 +124,40 @@ func TestPing_InterruptPrintsHeldMessages(t *testing.T) {
 				assertCapture(t, path)
 				assert.Equal(t, []message{text("hello")}, srv.messages())
 			})
+		})
+	}
+}
+
+func TestPing_InterruptedEditorClearsTextBeforeHeldMessages(t *testing.T) {
+	// The codes that clear the text and then the prompt above it.
+	const cleared = "\x1b[2K\r" + "\x1b[1A\x1b[2K" + hideCursor
+
+	tests := []struct {
+		interrupt func(t *testing.T, term *terminal)
+		name      string
+	}{
+		{name: "Ctrl+C", interrupt: func(t *testing.T, term *terminal) { t.Helper(); term.press(t, keyCtrlC) }},
+		{name: "Ctrl+D", interrupt: func(t *testing.T, term *terminal) { t.Helper(); term.press(t, keyCtrlD) }},
+		{name: "SIGINT", interrupt: func(t *testing.T, term *terminal) { t.Helper(); term.signal(t, syscall.SIGINT) }},
+		{name: "SIGTERM", interrupt: func(t *testing.T, term *terminal) { t.Helper(); term.signal(t, syscall.SIGTERM) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, pushAndAnswer())
+
+			term := startTerminal(t, nil, srv.url, "-i", writeScript(t, "send hello", "ping", "edit draft"))
+			term.waitFor(t, "<- pong")
+			term.waitFor(t, showCursor+"draft")
+			tt.interrupt(t, term)
+
+			res := term.wait(t)
+
+			assertSuccess(t, res, "")
+
+			_, after, _ := strings.Cut(res.stdout, showCursor+"draft")
+			assert.Regexp(t, "^"+regexp.QuoteMeta(cleared)+`<-\r\none\r\n`, colourCode.ReplaceAllString(after, ""))
+			assert.Equal(t, []message{text("hello")}, srv.messages())
 		})
 	}
 }

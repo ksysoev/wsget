@@ -166,6 +166,93 @@ func TestEdit_CancelledContext(t *testing.T) {
 	}
 }
 
+func TestEdit_InterruptClearsText(t *testing.T) {
+	const (
+		clearRow     = LineClear + ReturnCarriage
+		clearPrevRow = LineUp + clearRow
+	)
+
+	interrupts := []struct {
+		interrupt func(keys chan core.KeyEvent, cancel context.CancelFunc)
+		name      string
+		wantErr   string
+	}{
+		{
+			name:      "Ctrl+C",
+			interrupt: func(keys chan core.KeyEvent, _ context.CancelFunc) { keys <- core.KeyEvent{Key: core.KeyCtrlC} },
+			wantErr:   "failed to handle key event: interrupted",
+		},
+		{
+			name:      "Ctrl+D",
+			interrupt: func(keys chan core.KeyEvent, _ context.CancelFunc) { keys <- core.KeyEvent{Key: core.KeyCtrlD} },
+			wantErr:   "failed to handle key event: interrupted",
+		},
+		{
+			name:      "cancelled context",
+			interrupt: func(_ chan core.KeyEvent, cancel context.CancelFunc) { cancel() },
+			wantErr:   "interrupted",
+		},
+		{
+			name:      "closed keyboard",
+			interrupt: func(keys chan core.KeyEvent, _ context.CancelFunc) { close(keys) },
+			wantErr:   "keyboard stream was unexpectedly closed",
+		},
+	}
+
+	tests := []struct {
+		name string
+		text string
+		want string
+		keys []core.Key
+	}{
+		{name: "no text", want: ""},
+		{name: "one line", text: "draft", want: "draft" + clearRow},
+		{
+			name: "two lines with the cursor in the first",
+			text: "a\nb",
+			keys: []core.Key{core.KeyArrowLeft, core.KeyArrowLeft},
+			// The arrows move the cursor to the end of the first line. Clearing starts from the end of the text.
+			want: "a\nb" + Backspace + LineUp + "a" + "\nb" + clearRow + clearPrevRow,
+		},
+	}
+
+	for _, tt := range tests {
+		for _, in := range interrupts {
+			t.Run(tt.name+"/"+in.name, func(t *testing.T) {
+				mockHistory := NewMockHistoryRepo(t)
+				mockHistory.EXPECT().ResetPosition()
+
+				output := new(bytes.Buffer)
+				editor := NewEditor(output, mockHistory, false, WithCloseHook(func(w io.Writer) error {
+					_, err := io.WriteString(w, "closed")
+					return err
+				}))
+
+				// Unbuffered, so the editor has taken all the keys when the interrupt comes.
+				keys := make(chan core.KeyEvent)
+				editor.SetInput(keys)
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				go func() {
+					for _, key := range tt.keys {
+						keys <- core.KeyEvent{Key: key}
+					}
+
+					in.interrupt(keys, cancel)
+				}()
+
+				req, err := editor.Edit(ctx, tt.text)
+
+				assert.EqualError(t, err, in.wantErr)
+				assert.Empty(t, req)
+				assert.Equal(t, tt.want+"closed", output.String())
+			})
+		}
+	}
+}
+
 func TestEdit_NoInput(t *testing.T) {
 	mockHistory := NewMockHistoryRepo(t)
 	mockHistory.EXPECT().ResetPosition()
