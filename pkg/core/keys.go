@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 )
 
@@ -23,7 +22,9 @@ type keyQueue struct {
 	// limit is started by Ctrl+C and stopped when a later key is taken. It is nil if there is no limit.
 	limit   OutputLimit
 	pending []KeyEvent
-	mu      sync.Mutex
+	// ctrlCs is the number of times Ctrl+C is in pending. The queue can be long, after a paste, so it is not searched.
+	ctrlCs int
+	mu     sync.Mutex
 	// delivering tells that a goroutine is handing over the pending keys.
 	delivering bool
 }
@@ -57,6 +58,7 @@ func (q *keyQueue) push(event KeyEvent) bool {
 	q.pending = append(q.pending, event)
 
 	if event.Key == KeyCtrlC {
+		q.ctrlCs++
 		q.startLimit()
 
 		if q.interrupt != nil {
@@ -101,7 +103,9 @@ func (q *keyQueue) next() (KeyEvent, bool) {
 	taken := q.pending[0]
 	q.pending = q.pending[1:]
 
-	if q.limit != nil && taken.Key != KeyCtrlC && !q.containsCtrlC() {
+	if taken.Key == KeyCtrlC {
+		q.ctrlCs--
+	} else if q.limit != nil && !q.containsCtrlC() {
 		q.limit.Stop()
 	}
 
@@ -171,7 +175,7 @@ func (q *keyQueue) hasCtrlC() bool {
 
 // containsCtrlC is hasCtrlC for a caller that holds the lock.
 func (q *keyQueue) containsCtrlC() bool {
-	return slices.ContainsFunc(q.pending, func(event KeyEvent) bool { return event.Key == KeyCtrlC })
+	return q.ctrlCs > 0
 }
 
 // interruptible runs an operation that takes no keys, such as a wait, so that Ctrl+C ends it.

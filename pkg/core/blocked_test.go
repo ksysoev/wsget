@@ -317,3 +317,22 @@ func TestCLI_Run_CtrlCAfterConnectionEndedIsExit(t *testing.T) {
 		assert.ErrorIs(t, err, ErrExit)
 	})
 }
+
+func TestCLI_Run_KeyAfterConnectionEndedIsNotTaken(t *testing.T) {
+	// Without a fixed order, the key would be taken in about half of the runs.
+	for range 20 {
+		s := newBlockedSession(t, io.Discard)
+
+		ctx, end := context.WithCancelCause(s.ctx)
+
+		last := executerFunc(func(ExecutionContext) (Executer, error) {
+			end(ErrConnectionEnded)
+			s.cli.OnKeyEvent(KeyEvent{Key: KeyEsc})
+			time.Sleep(time.Millisecond)
+
+			return nil, nil
+		})
+
+		assert.NoError(t, s.cli.Run(ctx, RunOptions{Commands: []Executer{last}, OutputLimit: s.limit}))
+	}
+}

@@ -322,6 +322,12 @@ func (c *CLI) run(ctx context.Context, exCtx ExecutionContext, cmds []Executer) 
 			continue
 		}
 
+		// Checked first, because select picks at random: a key pressed after the connection has ended must not hide
+		// that, for example by ending the session as if the user had left it.
+		if ctx.Err() != nil {
+			return nil
+		}
+
 		// Ctrl+C ends the session once it is taken, so no new message is printed before that.
 		messages := c.messages
 		if c.keys.hasCtrlC() {

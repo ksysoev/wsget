@@ -165,7 +165,7 @@ func TestWriter_WritersShareTime(t *testing.T) {
 	})
 }
 
-func TestWriter_NothingFollowsGap(t *testing.T) {
+func TestWriter_WaitsForAbandonedWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		limit, _, _ := newTestLimit(t)
 		r, w := newPipe(t)
@@ -173,18 +173,30 @@ func TestWriter_NothingFollowsGap(t *testing.T) {
 
 		limit.Start()
 
-		data := []byte("dropped")
+		data := []byte("first")
 		_, err := out.Write(data)
 		require.ErrorIs(t, err, ErrDropped)
 
 		// The write that was given up still has its own data.
-		copy(data, "changed")
+		copy(data, "other")
+
+		_, err = out.Write([]byte("lost"))
+		require.ErrorIs(t, err, ErrDropped, "the time is used up")
+
 		limit.Finish()
 
-		_, err = out.Write([]byte("later"))
+		begun := time.Now()
+		_, err = out.Write([]byte("stalled"))
 		require.ErrorIs(t, err, ErrDropped)
+		assert.Equal(t, finishTime, time.Since(begun))
 
-		assert.Equal(t, "dropped", <-readAfter(r, 0, len(data)))
+		// The reader is back.
+		limit.Finish()
+
+		got := readAfter(r, finishTime/2, len("first"+"last"))
+		_, err = out.Write([]byte("last"))
+		require.NoError(t, err)
+		assert.Equal(t, "firstlast", <-got)
 	})
 }
 

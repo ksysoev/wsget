@@ -214,37 +214,48 @@ func (l *Limit) drop() {
 type Writer struct {
 	out   io.Writer
 	limit *Limit
-	mu    sync.Mutex
-	// stuck is set when a write in progress was given up: it may still be blocked, and nothing may follow a part of it.
-	stuck bool
+	// abandoned gets the result of a write that was given up while it was in progress. It is nil if there is none.
+	abandoned <-chan result
+	mu        sync.Mutex
+}
+
+// result is what a write to the underlying writer returned.
+type result struct {
+	err error
+	n   int
 }
 
 // Write writes p to the underlying writer and waits until that is done.
-// It returns the result of the underlying writer. If the limit runs out first, or did so in an earlier write, it
-// returns ErrDropped. A part of p may be written then, also after Write has returned.
+// It returns the result of the underlying writer. If the limit runs out first, it returns ErrDropped. A part of p may
+// be written then, also after Write has returned. The next write waits for that one, within the limit.
+// Concurrent writes are done one after the other.
 func (w *Writer) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
 
-	if w.isStuck() {
-		return 0, ErrDropped
-	}
-
-	type result struct {
-		err error
-		n   int
-	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	expired := w.limit.begin()
 	defer w.limit.end()
 
+	if w.abandoned != nil {
+		res, ok := wait(w.abandoned, expired)
+		if !ok {
+			return 0, w.drop()
+		}
+
+		w.abandoned = nil
+
+		if res.err != nil {
+			return 0, res.err
+		}
+	}
+
 	select {
 	case <-expired:
-		// Nothing was tried, so the writer is not stuck and can still be used after Finish.
-		w.limit.drop()
-
-		return 0, ErrDropped
+		return 0, w.drop()
 	default:
 	}
 
@@ -258,19 +269,38 @@ func (w *Writer) Write(p []byte) (int, error) {
 		done <- result{n: n, err: err}
 	}()
 
+	res, ok := wait(done, expired)
+	if !ok {
+		w.abandoned = done
+
+		return 0, w.drop()
+	}
+
+	return res.n, res.err
+}
+
+// wait returns the result of a write. It returns false if expired is closed before the write is done.
+func wait(done <-chan result, expired <-chan struct{}) (result, bool) {
 	select {
 	case res := <-done:
-		return res.n, res.err
+		return res, true
 	case <-expired:
 	}
 
 	// The write may have ended at the same moment.
 	select {
 	case res := <-done:
-		return res.n, res.err
+		return res, true
 	default:
-		return 0, w.drop()
+		return result{}, false
 	}
+}
+
+// drop records that output was dropped and returns ErrDropped.
+func (w *Writer) drop() error {
+	w.limit.drop()
+
+	return ErrDropped
 }
 
 // Fd returns the file descriptor of the underlying writer, so that a terminal is recognised.
@@ -281,23 +311,4 @@ func (w *Writer) Fd() uintptr {
 	}
 
 	return noFd
-}
-
-// isStuck reports whether a write of this writer was given up.
-func (w *Writer) isStuck() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	return w.stuck
-}
-
-// drop gives the writer up and returns ErrDropped.
-func (w *Writer) drop() error {
-	w.mu.Lock()
-	w.stuck = true
-	w.mu.Unlock()
-
-	w.limit.drop()
-
-	return ErrDropped
 }
