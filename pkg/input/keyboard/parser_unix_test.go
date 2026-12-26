@@ -18,6 +18,14 @@ func press(key Key) KeyEvent { return KeyEvent{Key: key} }
 
 func alt(r rune) KeyEvent { return KeyEvent{Key: KeyEsc, Rune: r} }
 
+// The events for the shortcuts that edit by word.
+var (
+	altBackspace = press(KeyCtrlW)
+	altLeft      = alt('b')
+	altRight     = alt('f')
+	altDelete    = alt('d')
+)
+
 // repeat returns event count times.
 func repeat(event KeyEvent, count int) []KeyEvent {
 	events := make([]KeyEvent, count)
@@ -75,7 +83,7 @@ func TestParser(t *testing.T) {
 		{name: "Alt with another character", in: "\x1bxa", want: []KeyEvent{char('a')}},
 		{name: "Alt with a character of two bytes", in: "\x1bяa", want: []KeyEvent{char('a')}},
 		{name: "Alt+Enter", in: "\x1b\ra", want: []KeyEvent{char('a')}},
-		{name: "Alt+Backspace", in: "\x1b\x7fa", want: []KeyEvent{char('a')}},
+		{name: "Backspace after Alt+[", in: "\x1b[\x7f", want: []KeyEvent{press(KeyBackspace2)}},
 		{name: "Alt+[", in: "\x1b["},
 		{name: "Alt+O", in: "\x1bO"},
 		{name: "Enter after Alt+[", in: "\x1b[\r", want: []KeyEvent{press(KeyEnter)}},
@@ -95,7 +103,14 @@ func TestParser(t *testing.T) {
 		{name: "Ctrl+Up in rxvt", in: "\x1bOaa", want: []KeyEvent{char('a')}},
 		{name: "F13", in: "\x1b[25~a", want: []KeyEvent{char('a')}},
 		{name: "Alt+Up as Esc and Up", in: "\x1b\x1b[Aa", want: []KeyEvent{char('a')}},
-		{name: "Alt+Delete as Esc and Delete", in: "\x1b\x1b[3~a", want: []KeyEvent{char('a')}},
+		{name: "Alt+Up in application mode", in: "\x1b\x1bOAa", want: []KeyEvent{char('a')}},
+		{name: "Alt+Home as Esc and Home", in: "\x1b\x1b[1~a", want: []KeyEvent{char('a')}},
+		{name: "Alt+Up", in: "\x1b[1;3Aa", want: []KeyEvent{char('a')}},
+		{name: "Alt+Shift+Left", in: "\x1b[1;4Da", want: []KeyEvent{char('a')}},
+		{name: "Ctrl+Right", in: "\x1b[1;5Ca", want: []KeyEvent{char('a')}},
+		{name: "Alt+Insert", in: "\x1b[2;3~a", want: []KeyEvent{char('a')}},
+		{name: "Esc and Alt+Backspace", in: "\x1b\x1b\x7f", want: []KeyEvent{esc, altBackspace}},
+		{name: "Esc three times", in: "\x1b\x1b\x1b", want: []KeyEvent{esc, esc, esc}},
 		{name: "color of the terminal", in: "\x1b]11;rgb:1e/1e/1e\aa", want: []KeyEvent{char('a')}},
 		{name: "color with another end", in: "\x1b]11;rgb:1e/1e/1e\x1b\\a", want: []KeyEvent{char('a')}},
 		{name: "version of the terminal", in: "\x1bP>|term 1\x1b\\a", want: []KeyEvent{char('a')}},
@@ -119,6 +134,47 @@ func TestParser(t *testing.T) {
 	}
 }
 
+// TestParser_WordShortcuts checks every form of the shortcuts that edit by word, cut in two at every place and one
+// byte after another, alone and between other keys.
+func TestParser_WordShortcuts(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want KeyEvent
+	}{
+		{name: "Alt+Backspace as Ctrl+W", in: "\x17", want: altBackspace},
+		{name: "Alt+Backspace with DEL", in: "\x1b\x7f", want: altBackspace},
+		{name: "Alt+Backspace with BS", in: "\x1b\b", want: altBackspace},
+		{name: "Alt+Left as Alt+B", in: "\x1bb", want: altLeft},
+		{name: "Alt+Left", in: "\x1b[1;3D", want: altLeft},
+		{name: "Alt+Left as Esc and Left", in: "\x1b\x1b[D", want: altLeft},
+		{name: "Alt+Left in application mode", in: "\x1b\x1bOD", want: altLeft},
+		{name: "Alt+Right as Alt+F", in: "\x1bf", want: altRight},
+		{name: "Alt+Right", in: "\x1b[1;3C", want: altRight},
+		{name: "Alt+Right as Esc and Right", in: "\x1b\x1b[C", want: altRight},
+		{name: "Alt+Right in application mode", in: "\x1b\x1bOC", want: altRight},
+		{name: "Alt+Delete as Alt+D", in: "\x1bd", want: altDelete},
+		{name: "Alt+Delete", in: "\x1b[3;3~", want: altDelete},
+		{name: "Alt+Delete as Esc and Delete", in: "\x1b\x1b[3~", want: altDelete},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			alone := []KeyEvent{tt.want}
+			between := []KeyEvent{char('a'), tt.want, tt.want, char('A')}
+
+			for i := range len(tt.in) + 1 {
+				first, second := tt.in[:i], tt.in[i:]
+
+				assert.Equal(t, alone, parseParts(xtermKeys, first, second), "cut after byte %d", i)
+				assert.Equal(t, between, parseParts(xtermKeys, "a"+first, second+first, second+"A"), "cut after byte %d", i)
+			}
+
+			assert.Equal(t, alone, parseParts(xtermKeys, strings.Split(tt.in, "")...), "by byte")
+		})
+	}
+}
+
 // TestParser_KnownKeys checks every key of every terminal, cut after every byte, alone and between other keys.
 func TestParser_KnownKeys(t *testing.T) {
 	for _, term := range terms {
@@ -126,16 +182,16 @@ func TestParser_KnownKeys(t *testing.T) {
 			known := newParser(term.keys).keys
 
 			for i, sequence := range term.keys {
-				assert.Equal(t, KeyF1-Key(i), known[sequence], "%q", sequence)
+				assert.Equal(t, press(KeyF1-Key(i)), known[sequence], "%q", sequence)
 			}
 
-			for sequence, key := range known {
+			for sequence, event := range known {
 				for i := range len(sequence) + 1 {
 					got := parseParts(term.keys, sequence[:i], sequence[i:])
-					assert.Equal(t, []KeyEvent{press(key)}, got, "%q cut after byte %d", sequence, i)
+					assert.Equal(t, []KeyEvent{event}, got, "%q cut after byte %d", sequence, i)
 
 					got = parseParts(term.keys, "\x1bb"+sequence[:i], sequence[i:]+"A")
-					assert.Equal(t, []KeyEvent{alt('b'), press(key), char('A')}, got, "%q cut after byte %d", sequence, i)
+					assert.Equal(t, []KeyEvent{alt('b'), event, char('A')}, got, "%q cut after byte %d", sequence, i)
 				}
 			}
 		})

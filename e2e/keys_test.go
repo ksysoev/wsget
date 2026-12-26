@@ -18,6 +18,8 @@ const (
 	keyShiftTab = "\x1b[Z"
 	keyTmuxHome = "\x1b[1~"
 	keyTmuxEnd  = "\x1b[4~"
+	// Alt+Right in terminals that send Esc before the key.
+	keyEscRight = "\x1b\x1b[C"
 )
 
 func TestKeys_AltShortcutsArriveTogether(t *testing.T) {
@@ -52,6 +54,40 @@ func TestKeys_AltShortcutsArriveTogether(t *testing.T) {
 	}
 }
 
+// TestKeys_EditByWord presses the shortcuts that edit by word, in the forms that terminals usually send.
+func TestKeys_EditByWord(t *testing.T) {
+	tests := []struct {
+		name string
+		keys string
+		want string
+	}{
+		{name: "Alt+Backspace with DEL", keys: "\x1b\x7f", want: "one two X"},
+		{name: "Alt+Backspace with BS", keys: "\x1b\b", want: "one two X"},
+		{name: "Alt+Left", keys: "\x1b[1;3D", want: "one two Xthree"},
+		{name: "Alt+Left as Esc and Left", keys: "\x1b\x1b[D", want: "one two Xthree"},
+		{name: "Alt+Right", keys: keyTmuxHome + "\x1b[1;3C", want: "one Xtwo three"},
+		{name: "Alt+Right as Esc and Right", keys: keyTmuxHome + keyEscRight, want: "one Xtwo three"},
+		{name: "Alt+Delete", keys: keyTmuxHome + "\x1b[3;3~", want: "Xtwo three"},
+		{name: "Alt+Delete as Esc and Delete", keys: keyTmuxHome + "\x1b\x1b[3~", want: "Xtwo three"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, echo)
+
+			term := startEditor(t, srv.url, xtermTerm)
+			term.typeText(t, "one two three")
+			term.press(t, tt.keys+"X")
+			term.waitFor(t, "X")
+			term.pressEnter(t)
+			term.waitFor(t, "<-")
+
+			term.quit(t, keyEsc)
+			assert.Equal(t, []message{text(tt.want)}, srv.messages())
+		})
+	}
+}
+
 func TestKeys_ControlKeyArrivesWithAltShortcut(t *testing.T) {
 	srv := startServer(t, echo)
 
@@ -75,6 +111,7 @@ func TestKeys_UnusedKeysDoNothing(t *testing.T) {
 		{name: "Alt with a character", keys: "\x1bx"},
 		{name: "Ctrl+Space", keys: "\x00"},
 		{name: "Home and End in tmux", keys: keyTmuxHome + keyTmuxEnd, moves: true},
+		{name: "Alt+Right", keys: keyEscRight, moves: true},
 	}
 
 	for _, tt := range tests {
