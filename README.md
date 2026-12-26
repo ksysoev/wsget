@@ -228,6 +228,8 @@ macro:
 
 Two files that match the same hostname cannot define a macro with the same name: `wsget` then refuses to connect. For this reason `wsget download` does not save a file that would add such a conflict. To update a downloaded file, download it again with the same file name.
 
+`wsget download` refuses a redirect from an `https` URL to an `http` one and saves nothing, because others on the network could read or replace the file. To download over plain `http` anyway, pass the `http` URL itself.
+
 ### Primitive commands
 
 - `edit {"ping": 1}` opens request editor with provided text

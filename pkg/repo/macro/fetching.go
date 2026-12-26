@@ -42,6 +42,9 @@ var errInvalidURL = errors.New("invalid URL: it must look like https://example.c
 // errInvalidRedirect replaces the HTTP client's error for a redirect to an address it cannot use, which quotes that address.
 var errInvalidRedirect = errors.New("server redirected to an invalid URL")
 
+// errInsecureRedirect is returned for a redirect that would continue an encrypted download without encryption.
+var errInsecureRedirect = errors.New("refused a redirect that leads from https to http")
+
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
 // It takes ctx of type context.Context, path of type string and rawURL of type string as inputs.
 // The download stops when ctx is cancelled or when it takes longer than 30 seconds.
@@ -51,6 +54,7 @@ var errInvalidRedirect = errors.New("server redirected to an invalid URL")
 // and the returned error wraps ErrNotPrivate.
 // It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, the macro version is unsupported,
 // or another macro file in the same directory already defines one of the macros for the same domain. Nothing is saved then.
+// A redirect from https to http is refused with an error, because others on the network could then read or replace the file.
 // A server that the download is redirected to does not learn the URL that redirected to it.
 // Its errors show a URL only without credentials, query string and fragment, because these can hold secrets.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
@@ -128,8 +132,13 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 // checkRedirect prepares req, the request that follows a redirect. It takes via, the requests made so far.
 // It removes the Referer header, in which the HTTP client puts the previous URL with its query string:
 // that can hold secrets, and the redirect can lead to another host.
-// It returns an error if maxRedirects requests were already made.
+// It returns errInsecureRedirect if the redirect leads from https to http, at any step of a chain of redirects,
+// and an error if maxRedirects requests were already made. The request is not sent then.
 func checkRedirect(req *http.Request, via []*http.Request) error {
+	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme == "http" {
+		return errInsecureRedirect
+	}
+
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
