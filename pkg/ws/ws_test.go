@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -1291,7 +1292,9 @@ func TestConnection_CancelledWhileMessageIsHandled(t *testing.T) {
 
 		defer func() { _ = c.CloseNow() }()
 
-		for c.Write(r.Context(), websocket.MessageText, []byte("hello")) == nil {
+		var writeErr error
+		for writeErr == nil {
+			writeErr = c.Write(r.Context(), websocket.MessageText, []byte("hello"))
 		}
 	}))
 	defer server.Close()

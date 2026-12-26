@@ -272,7 +272,9 @@ func TestBlockedOutput_SignalAfterServerClosed(t *testing.T) {
 func TestBlockedOutput_SignalEndsSessionOfServerThatOnlySends(t *testing.T) {
 	// It never reads, so it does not answer when wsget closes the connection.
 	srv := startServer(t, func(ctx context.Context, _ *server, c *websocket.Conn) {
-		for c.Write(ctx, websocket.MessageText, []byte(flood)) == nil {
+		var writeErr error
+		for writeErr == nil {
+			writeErr = c.Write(ctx, websocket.MessageText, []byte(flood))
 		}
 	})
 

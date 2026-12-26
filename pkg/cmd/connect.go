@@ -209,8 +209,11 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 
 	if outputFile != nil {
 		defer func() { _ = outputFile.Close() }()
+	}
 
-		opts.OutputFile = limit.Writer(outputFile)
+	// Without an output file of its own, it can still be stdout or stderr.
+	if opts.OutputFile != nil {
+		opts.OutputFile = limit.Writer(opts.OutputFile)
 	}
 
 	// sessionCtx is cancelled only by the caller or by Ctrl+C before the session runs; ctx below is also cancelled
