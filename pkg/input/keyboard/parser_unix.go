@@ -18,7 +18,12 @@ const (
 	// csiStart and ss3Start follow Esc, such as in "ESC [ A" and "ESC O A" for Up.
 	csiStart = '['
 	ss3Start = 'O'
+	// stringEnd ends a reply of the terminal, such as "ESC ] 11 ; ... BEL" for its color. It may also be "ESC \\".
+	stringEnd = '\a'
 )
+
+// stringStarts are the characters after Esc that start a reply of the terminal, whose length is not limited.
+const stringStarts = "]P_"
 
 // altKeys are the characters that wsget knows together with Alt, which a terminal sends as Esc before them.
 const altKeys = "bdf"
@@ -166,10 +171,17 @@ func (p *parser) nextSequence(buf []byte, final bool) (event *KeyEvent, size int
 		}
 
 		return nil, size
+	case strings.IndexByte(stringStarts, second) >= 0:
+		size, partial = terminalReply(buf)
+		if partial && !final {
+			return nil, 0
+		}
+
+		return nil, size
 	case second == escByte:
 		return nextAfterTwoEsc(buf, final)
-	case Key(second) == KeyCtrlC:
-		// Ctrl+C must never be lost, so this is not Alt with a key that wsget does not know.
+	case Key(second) == KeyCtrlC || Key(second) == KeyCtrlD:
+		// The keys that end the session must not be lost, so this is not Alt with a key that wsget does not know.
 		return &KeyEvent{Key: KeyEsc}, 1
 	case strings.IndexByte(altKeys, second) >= 0:
 		return &KeyEvent{Key: KeyEsc, Rune: rune(second)}, 2
@@ -240,6 +252,17 @@ func unknownSequence(buf []byte) (size int, partial bool) {
 		return altSize, false
 	}
 
+	// Without the newer format for it, a terminal sends a mouse click as "ESC [ M" and three more bytes.
+	if len(buf) > altSize && buf[1] == csiStart && buf[altSize] == 'M' {
+		const mouseSize = altSize + 4
+
+		if len(buf) < mouseSize {
+			return altSize + 1, true
+		}
+
+		return mouseSize, false
+	}
+
 	for i := altSize; i < len(buf); i++ {
 		switch b := buf[i]; {
 		case b >= '0' && b <= '?':
@@ -248,6 +271,27 @@ func unknownSequence(buf []byte) (size int, partial bool) {
 			// The last byte of a key. The dollar sign is what rxvt sends at the end of a key with Shift.
 			return i + 1, false
 		default:
+			return altSize, false
+		}
+	}
+
+	return altSize, true
+}
+
+// terminalReply returns the size of the reply at the start of buf, which starts with Esc and one of stringStarts.
+// If its end is missing, partial is true. Then, and if it is not a reply, the size is that of Alt with a character.
+func terminalReply(buf []byte) (size int, partial bool) {
+	const altSize = 2
+
+	for i := altSize; i < len(buf); i++ {
+		switch b := buf[i]; {
+		case b == stringEnd:
+			return i + 1, false
+		case b == escByte && i+1 == len(buf):
+			return altSize, true
+		case b == escByte && buf[i+1] == '\\':
+			return i + 2, false
+		case b < ' ':
 			return altSize, false
 		}
 	}

@@ -63,6 +63,8 @@ func TestParser(t *testing.T) {
 		{name: "Esc and Alt+B", in: "\x1b\x1bb", want: []KeyEvent{esc, alt('b')}},
 		{name: "Esc and Ctrl+C", in: "\x1b\x03", want: []KeyEvent{esc, press(KeyCtrlC)}},
 
+		{name: "Esc and Ctrl+D", in: "\x1b\x04", want: []KeyEvent{esc, press(KeyCtrlD)}},
+
 		{name: "Alt shortcuts", in: "\x1bb\x1bd\x1bf", want: []KeyEvent{alt('b'), alt('d'), alt('f')}},
 		{name: "character after Alt+B", in: "\x1bb\x1bb\x1bb\x1bbX", want: append(repeat(alt('b'), 4), char('X'))},
 		{name: "Enter after Alt+B", in: "\x1bb\r", want: []KeyEvent{alt('b'), press(KeyEnter)}},
@@ -94,6 +96,13 @@ func TestParser(t *testing.T) {
 		{name: "F13", in: "\x1b[25~a", want: []KeyEvent{char('a')}},
 		{name: "Alt+Up as Esc and Up", in: "\x1b\x1b[Aa", want: []KeyEvent{char('a')}},
 		{name: "Alt+Delete as Esc and Delete", in: "\x1b\x1b[3~a", want: []KeyEvent{char('a')}},
+		{name: "color of the terminal", in: "\x1b]11;rgb:1e/1e/1e\aa", want: []KeyEvent{char('a')}},
+		{name: "color with another end", in: "\x1b]11;rgb:1e/1e/1e\x1b\\a", want: []KeyEvent{char('a')}},
+		{name: "version of the terminal", in: "\x1bP>|term 1\x1b\\a", want: []KeyEvent{char('a')}},
+		{name: "character after Alt+]", in: "\x1b]a", want: []KeyEvent{char('a')}},
+		{name: "Ctrl+C after Alt+] and a character", in: "\x1b]a\x03", want: []KeyEvent{char('a'), press(KeyCtrlC)}},
+		{name: "Up after Alt+Shift+P", in: "\x1bP\x1b[A", want: []KeyEvent{press(KeyArrowUp)}},
+		{name: "mouse click", in: "\x1b[M !\xffa", want: []KeyEvent{char('a')}},
 		{name: "F1 in the Linux console", in: "\x1b[[Aa", want: []KeyEvent{char('a')}},
 	}
 
