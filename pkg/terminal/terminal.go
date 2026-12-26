@@ -14,10 +14,11 @@ import (
 
 // IsTerminal reports whether what is written to w goes to a terminal.
 // A writer that is not backed by a file descriptor, such as a buffer, is not a terminal.
+// The terminals of Cygwin and MSYS on Windows, such as Git Bash, count as terminals too, as they do for the colours.
 func IsTerminal(w io.Writer) bool {
 	f, ok := w.(interface{ Fd() uintptr })
 
-	return ok && isatty.IsTerminal(f.Fd())
+	return ok && (isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
 }
 
 // Fprintf formats its arguments like fmt.Fprintf and writes the text to w. If w is a terminal, the control
