@@ -7,6 +7,8 @@ import (
 
 const (
 	clearBelow = "\x1b[J"
+	// deleteRows removes rows, the one with the cursor first. The rows below them move up.
+	deleteRows = "\x1b[%dM"
 	// wrapRow moves the cursor to the next row after the last column was written. Until something follows,
 	// a terminal keeps the cursor in the full row.
 	wrapRow  = " " + ReturnCarriage
@@ -28,6 +30,8 @@ type cell struct {
 type layout struct {
 	// columns is the width of the terminal, or 0 if it is unknown. Then only line breaks start a new row.
 	columns int
+	// rows is the number of rows the editor may use, or 0 if it is unknown. Then a text of any height fits.
+	rows int
 	// start is the column of the first character.
 	start int
 }
@@ -68,8 +72,7 @@ func (l layout) advance(at cell, r rune) cell {
 		return at
 	}
 
-	// A wide character does not fit in the last column.
-	if l.columns > 0 && at.column > 0 && at.column+taken > l.columns {
+	if l.isTooWide(at, taken) {
 		at = cell{row: at.row + 1}
 	}
 
@@ -82,18 +85,77 @@ func (l layout) advance(at cell, r rune) cell {
 	return at
 }
 
+// isTooWide reports whether a character that takes the given number of columns goes to the next row, because it
+// does not fit in the row of the given cell. That happens to a wide character in the last column.
+func (l layout) isTooWide(at cell, taken int) bool {
+	return l.columns > 0 && at.column > 0 && at.column+taken > l.columns
+}
+
+// rowOf returns the row where the character at pos is shown, if the text before it ends at the given cell.
+func (l layout) rowOf(text []rune, pos int, at cell) int {
+	switch {
+	case isCombining(text, pos):
+		// It is in the cell of the character before it, which may have filled its row.
+		if at.column == 0 && at.row > 0 && text[pos-1] != NewLine && text[pos-1] != '\r' {
+			return at.row - 1
+		}
+	case !movesCursor(text[pos]) && l.isTooWide(at, cellWidth(text[pos])):
+		return at.row + 1
+	}
+
+	return at.row
+}
+
+// rowStart returns the position of the first character that is shown in the given row.
+func (l layout) rowStart(text []rune, row int) int {
+	at := cell{column: l.start}
+
+	for i, r := range text {
+		if l.rowOf(text, i, at) >= row {
+			return i
+		}
+
+		at = l.advance(at, r)
+	}
+
+	return len(text)
+}
+
+// fits reports whether all rows of the text fit on the screen.
+func (l layout) fits(text []rune) bool {
+	return l.rows == 0 || l.end(text).row < l.rows
+}
+
+// scroll returns the first visible row of a text that ends in the row last, with the cursor in the given row.
+// It is as near as possible to top, the first visible row before. All of a text that fits is visible.
+func (l layout) scroll(top, cursor, last int) int {
+	if l.rows == 0 {
+		return 0
+	}
+
+	top = max(min(top, cursor), cursor-l.rows+1)
+
+	return min(top, max(last-l.rows+1, 0))
+}
+
 // isPlain reports whether every character of the text takes one column, or starts a new line,
-// and every line of it takes one row and starts in the first column.
+// every line of it takes one row and starts in the first column, and all its rows fit on the screen.
 func (l layout) isPlain(text []rune) bool {
 	if l.start != 0 {
 		return false
 	}
 
-	column := 0
+	row, column := 0, 0
 
 	for _, r := range text {
 		if r == NewLine {
+			row++
 			column = 0
+
+			if l.rows > 0 && row >= l.rows {
+				return false
+			}
+
 			continue
 		}
 

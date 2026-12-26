@@ -57,7 +57,7 @@ func NewEditor(output io.Writer, hist HistoryRepo, isSingleLine bool, opts ...Op
 		fuzzyPicker:     NewFuzzyPicker(output, hist),
 	}
 
-	e.content.width = func() int { return terminalWidth(output) }
+	e.content.size = func() (columns, rows int) { return terminalSize(output) }
 
 	for _, opt := range opts {
 		opt(e)

@@ -356,3 +356,37 @@ func TestEditor_ClearsTextLongerThanTerminalRow(t *testing.T) {
 	term.quit(t, keyEsc)
 	assert.Equal(t, []message{text(fullRow + rest)}, srv.messages())
 }
+
+func TestEditor_ShowsPartOfTextTallerThanTerminal(t *testing.T) {
+	const (
+		rowA = "aaaaaaaaaaaaaaaaaaaa"
+		rowB = "bbbbbbbbbbbbbbbbbbbb"
+		rowC = "cccccccccccccccccccc"
+		rowD = "ddddd"
+	)
+
+	srv := startServer(t, echo)
+
+	term := startEditor(t, srv.url)
+	require.NoError(t, pty.Setsize(term.tty, &pty.Winsize{Rows: 4, Cols: 20}))
+
+	// Three rows are left under the prompt, so the fourth one replaces the first.
+	term.press(t, rowA+rowB+rowC+rowD)
+	term.waitFor(t, rowA+" \r"+rowB+" \r")
+	term.waitFor(t, "\x1b[2A\r\x1b[1M")
+	term.waitFor(t, "c \r"+rowD)
+
+	// At the beginning of the text, the first three rows are shown again, and typing changes them.
+	term.press(t, "\x1b[H")
+	term.waitFor(t, "\x1b[2A\r\x1b[J"+rowA+rowB+rowC+"\x1b[2A\r")
+	term.press(t, "X")
+	term.waitFor(t, "\r\x1b[JX"+rowA+rowB+rowC[1:]+"\x1b[2A\r\x1b[1C")
+
+	// Closing the editor clears the three rows and the prompt.
+	term.pressEnter(t)
+	term.waitFor(t, "\r\x1b[J\x1b[1A\x1b[2K"+hideCursor)
+	term.waitForReply(t, "X"+rowA+rowB+rowC+rowD)
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text("X" + rowA + rowB + rowC + rowD)}, srv.messages())
+}

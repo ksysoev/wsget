@@ -12,17 +12,25 @@ const ellipsis = "..."
 // terminalWidth returns the number of columns of the terminal that w writes to.
 // It returns 0 if w is not a terminal or its width is unknown.
 func terminalWidth(w io.Writer) int {
-	f, ok := w.(interface{ Fd() uintptr })
-	if !ok {
-		return 0
-	}
-
-	columns, _, err := term.GetSize(int(f.Fd()))
-	if err != nil {
-		return 0
-	}
+	columns, _ := terminalSize(w)
 
 	return columns
+}
+
+// terminalSize returns the number of columns and rows of the terminal that w writes to.
+// It returns zeros if w is not a terminal or its size is unknown.
+func terminalSize(w io.Writer) (columns, rows int) {
+	f, ok := w.(interface{ Fd() uintptr })
+	if !ok {
+		return 0, 0
+	}
+
+	columns, rows, err := term.GetSize(int(f.Fd()))
+	if err != nil {
+		return 0, 0
+	}
+
+	return columns, rows
 }
 
 // runeWidth returns the number of terminal columns r takes: 2 for wide characters, such as CJK and emoji,
