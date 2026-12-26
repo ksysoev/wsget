@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -337,6 +338,86 @@ func TestDownload_KeepsURLSecretsOutOfFile(t *testing.T) {
 	cfg, err := newConfig(file)
 	require.NoError(t, err)
 	assert.Equal(t, httpServ.URL+"/macro.yaml", cfg.Source)
+}
+
+func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
+	const (
+		invalidURL = "fail to download macro: invalid URL: it must look like https://example.com/macro.yaml, " +
+			"with special characters percent-encoded"
+
+		// Nothing listens on this address, so it refuses connections.
+		refused = "127.0.0.1:1"
+	)
+
+	// redirectTo starts a server that redirects every request to location and returns its URL.
+	redirectTo := func(location string) string {
+		httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+		}))
+		t.Cleanup(httpServ.Close)
+
+		return httpServ.URL
+	}
+
+	tests := []struct {
+		name     string
+		url      string
+		expected string
+	}{
+		{
+			name:     "refused connection",
+			url:      "http://SECRET:SECRET@" + refused + "/m.yaml?token=SECRET#SECRET",
+			expected: `fail to download macro: Get "http://127.0.0.1:1/m.yaml": dial tcp 127.0.0.1:1: `,
+		},
+		{
+			name:     "redirect to an address that fails",
+			url:      redirectTo("http://SECRET@127.0.0.1:1/other.yaml?signature=SECRET"),
+			expected: `fail to download macro: Get "http://127.0.0.1:1/other.yaml": dial tcp 127.0.0.1:1: `,
+		},
+		{
+			name:     "redirect to an invalid address",
+			url:      redirectTo("http://127.0.0.1:1/%zz?token=SECRET"),
+			expected: "fail to download macro: server redirected to an invalid URL",
+		},
+		{
+			name:     "redirect to an address without a scheme",
+			url:      redirectTo("SECRET:x@127.0.0.1:1/m.yaml"),
+			expected: "fail to download macro: server redirected to an invalid URL",
+		},
+		{
+			name:     "too many redirects",
+			url:      redirectTo("/loop.yaml?token=SECRET"),
+			expected: `fail to download macro: Get "/loop.yaml": stopped after 10 redirects`,
+		},
+		{name: "invalid host", url: "http://SECRET@[::1/m.yaml?token=SECRET", expected: invalidURL},
+		{name: "unescaped slash in the password", url: "http://user:SECRET/SECRET@127.0.0.1:1/m.yaml", expected: invalidURL},
+		{name: "control character", url: "http://127.0.0.1:1/m.yaml?token=SECRET\n", expected: invalidURL},
+		{name: "no scheme", url: "SECRET:SECRET@127.0.0.1:1/m.yaml", expected: invalidURL},
+		{name: "no slashes after the scheme", url: "http:SECRET@127.0.0.1:1/m.yaml", expected: invalidURL},
+		{name: "no host", url: "http:///SECRET@127.0.0.1:1/m.yaml", expected: invalidURL},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "macro.yaml")
+
+			err := Download(context.Background(), path, tt.url)
+
+			require.ErrorContains(t, err, tt.expected)
+			assert.NotContains(t, strings.ToUpper(err.Error()), "SECRET")
+			assert.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestDownload_KeepsCauseOfFailedRequest(t *testing.T) {
+	err := Download(context.Background(), filepath.Join(t.TempDir(), "macro.yaml"), "http://127.0.0.1:1/m.yaml?token=SECRET")
+
+	var opErr *net.OpError
+
+	require.ErrorAs(t, err, &opErr)
+	assert.Equal(t, "dial", opErr.Op)
 }
 
 func TestSourceURL(t *testing.T) {
