@@ -198,7 +198,10 @@ func sleep(ctx context.Context, d time.Duration) error {
 // It takes initBuffer of type string, which initializes the editor with existing content.
 // It returns a string containing the final edited content and an error if the editing process fails.
 func (c *executionContext) EditorMode(initBuffer string) (string, error) {
-	return c.cli.editor.Edit(c.ctx, initBuffer)
+	ctx, cancel := c.editorContext()
+	defer cancel()
+
+	return c.cli.editor.Edit(ctx, initBuffer)
 }
 
 // CommandMode initiates command mode in the editor with the provided initial buffer.
@@ -212,7 +215,32 @@ func (c *executionContext) CommandMode(initBuffer string) (string, error) {
 // It takes initBuffer of type string, which is the input buffer to initialize the binary edit mode.
 // It returns a string representing the final buffer after editing and an error if binary edit mode fails.
 func (c *executionContext) BinaryMode(initBuffer string) (string, error) {
-	return c.cli.editor.BinaryEdit(c.ctx, initBuffer)
+	ctx, cancel := c.editorContext()
+	defer cancel()
+
+	return c.cli.editor.BinaryEdit(ctx, initBuffer)
+}
+
+// editorContext returns the context for an editor that saves its text when the connection ends.
+// It is cancelled together with the session context and with the same cause. But if the connection ended, the editor
+// first gets the keys that were already pressed, so that it neither saves half of a pasted text nor misses Ctrl+C.
+// The caller must call the returned function when the editor is closed.
+func (c *executionContext) editorContext() (ctx context.Context, closed func()) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(c.ctx))
+
+	stop := context.AfterFunc(c.ctx, func() {
+		cause := context.Cause(c.ctx)
+		if errors.Is(cause, ErrConnectionEnded) {
+			c.cli.keys.waitEmpty(ctx.Done())
+		}
+
+		cancel(cause)
+	})
+
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
 }
 
 // CreateCommand creates an Executer from a raw command string.

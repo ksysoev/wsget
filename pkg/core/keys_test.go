@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -256,4 +257,72 @@ func TestCLI_Run_CtrlCThatClosesConnectionIsExit(t *testing.T) {
 			assert.ErrorIs(t, cli.Run(ctx, RunOptions{Commands: tt.commands}), ErrExit)
 		})
 	}
+}
+
+func TestExecutionContext_EditorContext(t *testing.T) {
+	connectionEnded := fmt.Errorf("lost: %w", ErrConnectionEnded)
+
+	// cancelled waits until ctx is cancelled and returns the cause.
+	cancelled := func(t *testing.T, ctx context.Context) error {
+		t.Helper()
+
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(testLimit):
+			require.FailNow(t, "the context was not cancelled")
+
+			return nil
+		}
+	}
+
+	tests := []struct {
+		cause     error
+		wantCause error
+		name      string
+		// wantKeys tells that the pressed keys must be taken before the context is cancelled.
+		wantKeys bool
+	}{
+		{name: "connection ended", cause: connectionEnded, wantCause: connectionEnded, wantKeys: true},
+		{name: "signal", wantCause: context.Canceled},
+		{name: "keyboard failure", cause: assert.AnError, wantCause: assert.AnError},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli, _, _ := newPingCLI(t)
+			defer close(cli.done)
+
+			session, end := context.WithCancelCause(context.Background())
+			ctx, cancel := newExecutionContext(session, cli, nil).editorContext()
+
+			defer cancel()
+
+			cli.OnKeyEvent(KeyEvent{Rune: 'a'})
+			cli.OnKeyEvent(ctrlC)
+			end(tt.cause)
+
+			if tt.wantKeys {
+				assert.Equal(t, KeyEvent{Rune: 'a'}, takeKey(t, cli))
+				assert.NoError(t, ctx.Err(), "Ctrl+C is not taken yet")
+				assert.Equal(t, ctrlC, takeKey(t, cli))
+			}
+
+			assert.Equal(t, tt.wantCause, cancelled(t, ctx))
+		})
+	}
+
+	t.Run("editor closed before the keys are taken", func(t *testing.T) {
+		cli, _, _ := newPingCLI(t)
+		defer close(cli.done)
+
+		session, end := context.WithCancelCause(context.Background())
+		ctx, cancel := newExecutionContext(session, cli, nil).editorContext()
+
+		cli.OnKeyEvent(ctrlC)
+		end(connectionEnded)
+		cancel()
+
+		assert.Equal(t, context.Canceled, cancelled(t, ctx))
+	})
 }
