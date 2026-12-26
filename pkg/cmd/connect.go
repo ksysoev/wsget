@@ -444,8 +444,7 @@ func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.Run
 	}
 
 	if args.outputFile != "" {
-		// The same flags and mode as os.Create, without os.O_TRUNC.
-		outputFile, err = os.OpenFile(args.outputFile, os.O_RDWR|os.O_CREATE, outputFileMode)
+		outputFile, err = openOutputFile(args.outputFile)
 		if err != nil {
 			return nil, nil, fmt.Errorf("fail to open output file: %w", err)
 		}
@@ -456,6 +455,23 @@ func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.Run
 	opts.Commands = createCommands(args, inputEnabled)
 
 	return opts, outputFile, nil
+}
+
+// openOutputFile opens the output file and creates it if it does not exist.
+// It takes path of type string, the path given by -o.
+// The file is opened for reading and writing, although it is only written to: opening a named pipe that nobody reads
+// yet for writing only would wait for a reader. Only if that is refused with a permission error, the file is opened
+// for writing only. It happens for a file that the user may write but not read, and on macOS for /dev/stdout when
+// it is a pipe.
+// It returns the file with its previous content, or an error if the file cannot be opened for writing either.
+func openOutputFile(path string) (*os.File, error) {
+	// The same flags and mode as os.Create, without os.O_TRUNC.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, outputFileMode)
+	if errors.Is(err, os.ErrPermission) {
+		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE, outputFileMode)
+	}
+
+	return f, err
 }
 
 // truncateOutputFile removes the content an earlier run left in the output file.

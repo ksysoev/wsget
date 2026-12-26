@@ -551,6 +551,60 @@ func TestRunConnectCmd_OutputFile(t *testing.T) {
 	}
 }
 
+func TestOpenOutputFile_Permissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits that refuse reading")
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root may read and write every file")
+	}
+
+	const previous = "old capture"
+
+	tests := []struct {
+		name     string
+		expected string
+		mode     os.FileMode
+		wantErr  bool
+	}{
+		{name: "read and write", mode: 0o600, expected: "new capture"},
+		{name: "write only", mode: 0o200, expected: "new capture"},
+		{name: "read only", mode: 0o400, expected: previous, wantErr: true},
+		{name: "no access", mode: 0, expected: previous, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "output.txt")
+			require.NoError(t, os.WriteFile(path, []byte(previous), 0o600))
+			require.NoError(t, os.Chmod(path, tt.mode))
+
+			f, err := openOutputFile(path)
+
+			if tt.wantErr {
+				require.ErrorIs(t, err, os.ErrPermission)
+			} else {
+				require.NoError(t, err)
+
+				info, err := f.Stat()
+				require.NoError(t, err)
+				assert.Equal(t, int64(len(previous)), info.Size(), "opening must keep the content")
+
+				_, err = f.WriteString("new capture")
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+			}
+
+			require.NoError(t, os.Chmod(path, 0o600))
+
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, string(content))
+		})
+	}
+}
+
 func TestTruncateOutputFile(t *testing.T) {
 	t.Run("not a regular file", func(t *testing.T) {
 		r, w, err := os.Pipe()
