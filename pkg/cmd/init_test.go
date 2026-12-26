@@ -1,8 +1,14 @@
 package cmd
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,4 +89,87 @@ func TestInitCommands_HeaderFlagHelp(t *testing.T) {
 
 	assert.Contains(t, usage, "The value is one header")
 	assert.Contains(t, usage, "Repeat the flag to attach several headers")
+}
+
+// showOnTerminal runs fn with os.Stderr redirected to a pseudo-terminal and returns what the terminal received.
+func showOnTerminal(t *testing.T, fn func()) string {
+	t.Helper()
+
+	user, program, err := pty.Open()
+	require.NoError(t, err)
+
+	defer func() { _ = user.Close() }()
+
+	shown := make(chan string, 1)
+
+	go func() {
+		// Reading ends when the program's side is closed: with EOF on macOS and with an error on Linux.
+		text, _ := io.ReadAll(user)
+		shown <- string(text)
+	}()
+
+	origStderr := os.Stderr
+	os.Stderr = program
+
+	defer func() { os.Stderr = origStderr }()
+
+	fn()
+
+	require.NoError(t, program.Close())
+
+	return <-shown
+}
+
+func TestInitCommands_ErrorOutput(t *testing.T) {
+	const macroFile = `{version: "\e[2J\a\n\t2", domains: [example.com], macro: {greet: [exit]}}`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, macroFile)
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name    string
+		raw     string
+		escaped string
+		args    []string
+	}{
+		{
+			name:    "root command",
+			args:    []string{"--no\x1b[2J"},
+			raw:     "Error: unknown flag: --no\x1b[2J\n",
+			escaped: "Error: unknown flag: --no\\u001b[2J\n",
+		},
+		{
+			name:    "subcommand",
+			args:    []string{"download", server.URL},
+			raw:     "unsupported macro version: \x1b[2J\a\n\t2\n",
+			escaped: "unsupported macro version: \\u001b[2J\\u0007\n\t2\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := func() {
+				cmd := InitCommands("test-version")
+				cmd.SetArgs(append(tt.args, "-c", t.TempDir()))
+
+				assert.Error(t, cmd.Execute())
+			}
+
+			_, file := captureOutput(t, run)
+			assert.Contains(t, file, tt.raw)
+
+			// The terminal shows a newline as "\r\n".
+			shown := strings.ReplaceAll(showOnTerminal(t, run), "\r\n", "\n")
+			assert.Contains(t, shown, tt.escaped)
+			assert.NotContains(t, shown, "\x1b")
+			assert.NotContains(t, shown, "\a")
+
+			for _, output := range []string{file, shown} {
+				assert.Equal(t, 1, strings.Count(output, "Error: "), output)
+				assert.Equal(t, 1, strings.Count(output, "Usage:"), output)
+			}
+		})
+	}
 }
