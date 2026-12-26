@@ -3,6 +3,7 @@ package macro
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -426,23 +427,99 @@ func TestDownload_FileIsPrivate(t *testing.T) {
 	}
 }
 
-func TestOpenPrivateFile_NotRegular(t *testing.T) {
-	before, err := os.Stat(os.DevNull)
-	require.NoError(t, err)
-
-	file, err := openPrivateFile(os.DevNull)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-
-	after, err := os.Stat(os.DevNull)
-	require.NoError(t, err)
-	assert.Equal(t, before.Mode(), after.Mode())
+// fakeFile is an open file that reports a fixed mode and whose operations can fail.
+type fakeFile struct {
+	os.FileInfo
+	chmodErr error
+	writeErr error
+	closeErr error
+	bytes.Buffer
+	mode   os.FileMode
+	closed bool
 }
 
-func TestRestrictAndTruncate_ClosedFile(t *testing.T) {
-	file, err := os.Create(filepath.Join(t.TempDir(), "macro.yaml"))
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
+func (f *fakeFile) Stat() (os.FileInfo, error) { return f, nil }
 
-	assert.ErrorIs(t, restrictAndTruncate(file), os.ErrClosed)
+func (f *fakeFile) Mode() os.FileMode { return f.mode }
+
+func (f *fakeFile) Chmod(mode os.FileMode) error {
+	if f.chmodErr != nil {
+		return f.chmodErr
+	}
+
+	f.mode = f.mode.Type() | mode
+
+	return nil
+}
+
+func (f *fakeFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+
+	return f.Buffer.Write(p)
+}
+
+func (f *fakeFile) Close() error {
+	f.closed = true
+
+	return f.closeErr
+}
+
+func TestSaveConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	const deviceMode = os.ModeDevice | 0o666
+
+	tests := []struct {
+		file         *fakeFile
+		name         string
+		expectedErr  string
+		expectedMode os.FileMode
+		notPrivate   bool
+	}{
+		{name: "file is restricted", file: &fakeFile{mode: 0o644}, expectedMode: 0o600},
+		{name: "device keeps its mode", file: &fakeFile{mode: deviceMode, chmodErr: os.ErrPermission}, expectedMode: deviceMode},
+		{
+			name:         "file that cannot be restricted is saved",
+			file:         &fakeFile{mode: 0o644, chmodErr: os.ErrPermission},
+			expectedMode: 0o644,
+			expectedErr:  ErrNotPrivate.Error() + ": permission denied",
+			notPrivate:   true,
+		},
+		{
+			name:         "failed write is not reported as saved",
+			file:         &fakeFile{mode: 0o644, chmodErr: os.ErrPermission, writeErr: io.ErrShortWrite},
+			expectedMode: 0o644,
+			expectedErr:  "fail to write macro: yaml: write error: short write",
+		},
+		{
+			name:         "failed close is not reported as saved",
+			file:         &fakeFile{mode: 0o644, chmodErr: os.ErrPermission, closeErr: io.ErrClosedPipe},
+			expectedMode: 0o644,
+			expectedErr:  "fail to close file: io: read/write on closed pipe",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := saveConfig(tt.file, &config{Version: "1", Domains: []string{"example.com"}})
+
+			if tt.expectedErr != "" {
+				require.EqualError(t, err, tt.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, tt.notPrivate, errors.Is(err, ErrNotPrivate))
+			assert.Equal(t, tt.expectedMode, tt.file.mode)
+			assert.True(t, tt.file.closed)
+
+			if tt.file.writeErr == nil {
+				assert.Contains(t, tt.file.String(), "example.com")
+			}
+		})
+	}
 }

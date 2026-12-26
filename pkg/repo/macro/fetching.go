@@ -3,6 +3,7 @@ package macro
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,10 +27,15 @@ const (
 	othersPermMask = 0o077
 )
 
+// ErrNotPrivate is returned when a macro file was downloaded and saved, but other users may still have access to it.
+var ErrNotPrivate = errors.New("macro file is saved, but its permissions cannot be restricted to its owner")
+
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
 // It takes ctx of type context.Context, filepath of type string and rawURL of type string as inputs.
 // The download stops when ctx is cancelled or when it takes longer than 30 seconds.
 // The saved file is private to its owner, and it records the URL without credentials, query string and fragment.
+// If an existing file or the file system does not allow that restriction, the file is saved all the same
+// and the returned error wraps ErrNotPrivate.
 // It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
 func Download(ctx context.Context, filepath, rawURL string) error {
@@ -42,7 +48,8 @@ func Download(ctx context.Context, filepath, rawURL string) error {
 // It reads at most maxDownloadSize bytes of the response body, plus one to detect a larger file.
 // It returns an error if ctx is cancelled, the time limit expires, the download fails, the file is larger than
 // maxDownloadSize, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
-func download(ctx context.Context, filepath, rawURL string, timeout time.Duration) (err error) {
+// An error that wraps ErrNotPrivate means the file was saved, but is not restricted to its owner.
+func download(ctx context.Context, filepath, rawURL string, timeout time.Duration) error {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -86,22 +93,12 @@ func download(ctx context.Context, filepath, rawURL string, timeout time.Duratio
 		return fmt.Errorf("fail to create commands: %w", err)
 	}
 
-	file, err := openPrivateFile(filepath)
+	file, err := os.OpenFile(filepath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, macroFileMode)
 	if err != nil {
 		return fmt.Errorf("fail to create file: %w", err)
 	}
 
-	defer func() {
-		if e := file.Close(); err == nil && e != nil {
-			err = fmt.Errorf("fail to close file: %w", e)
-		}
-	}()
-
-	if err := cfg.Write(file); err != nil {
-		return fmt.Errorf("fail to write macro: %w", err)
-	}
-
-	return nil
+	return saveConfig(file, cfg)
 }
 
 // sourceURL returns the address to record as the source of a macro file downloaded from u.
@@ -112,49 +109,60 @@ func sourceURL(u *url.URL) string {
 	return source.String()
 }
 
-// openPrivateFile opens the file at path for writing, empty and accessible only by its owner.
-// A missing file is created. An existing file loses the permissions of the group and of other users
-// before it is emptied, so new content is never readable by them; the owner's permissions are kept.
-// A symbolic link is followed. Something other than a regular file, such as a device, is opened as it is.
-// Permissions are not changed on Windows, where these bits do not control access.
-// It returns an error if the file cannot be opened, restricted or emptied; an existing file that cannot
-// be restricted keeps its content.
-func openPrivateFile(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, macroFileMode)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := restrictAndTruncate(file); err != nil {
-		_ = file.Close()
-
-		return nil, err
-	}
-
-	return file, nil
+// modeFile is an open file whose mode can be read and changed.
+type modeFile interface {
+	Stat() (os.FileInfo, error)
+	Chmod(mode os.FileMode) error
 }
 
-// restrictAndTruncate removes the permissions of the group and of other users from file, then empties it.
-// It does nothing to a file that is not regular.
-// It returns an error if the file's mode cannot be read or changed, or if the file cannot be emptied.
-func restrictAndTruncate(file *os.File) error {
-	info, err := file.Stat()
+// saveConfig restricts the permissions of the open, empty file f to its owner, writes cfg to it and closes it.
+// The permissions are changed before anything is written. The config is written even when that fails.
+// It returns an error if writing or closing fails, and otherwise one that wraps ErrNotPrivate
+// if the permissions cannot be restricted.
+func saveConfig(f interface {
+	modeFile
+	io.WriteCloser
+}, cfg *config) error {
+	restrictErr := restrictToOwner(f)
+
+	if err := cfg.Write(f); err != nil {
+		_ = f.Close()
+
+		return fmt.Errorf("fail to write macro: %w", err)
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("fail to close file: %w", err)
+	}
+
+	if restrictErr != nil {
+		return fmt.Errorf("%w: %w", ErrNotPrivate, restrictErr)
+	}
+
+	return nil
+}
+
+// restrictToOwner removes the permissions of the group and of other users from the open file f.
+// The owner's permissions are kept. Only a regular file is changed: a macro file can be a symbolic link
+// to a device, whose mode must stay as it is. A link to a regular file is followed.
+// It does nothing on Windows, where these permission bits do not control access.
+// It returns an error if the file's mode cannot be read or changed.
+func restrictToOwner(f modeFile) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
+	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
 
-	if !info.Mode().IsRegular() {
+	perm := info.Mode().Perm()
+	if !info.Mode().IsRegular() || perm&othersPermMask == 0 {
 		return nil
 	}
 
-	perm := info.Mode().Perm()
-	if runtime.GOOS != "windows" && perm&othersPermMask != 0 {
-		if err := file.Chmod(perm &^ othersPermMask); err != nil {
-			return err
-		}
-	}
-
-	return file.Truncate(0)
+	return f.Chmod(perm &^ othersPermMask)
 }
 
 // newTooLargeError builds the error for a macro file that is larger than maxDownloadSize.

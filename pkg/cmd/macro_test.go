@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ksysoev/wsget/pkg/repo/macro"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -203,6 +207,32 @@ func TestRunMacroDownloadCommand_InvalidName(t *testing.T) {
 			err := runMacroDownloadCommand(context.Background(), &flags{configDir: configDir}, &name, []string{"http://localhost:9999"})
 			assert.EqualError(t, err, "macro file name is required")
 			assert.NoDirExists(t, filepath.Join(configDir, macroDir))
+		})
+	}
+}
+
+func TestDownloadResult(t *testing.T) {
+	errDownload := errors.New("fail to download macro")
+	errNotPrivate := fmt.Errorf("%w: %w", macro.ErrNotPrivate, os.ErrPermission)
+
+	tests := []struct {
+		err      error
+		expected error
+		name     string
+		stderr   string
+	}{
+		{name: "success"},
+		{name: "interrupted", err: fmt.Errorf("fail to download macro: %w", context.Canceled)},
+		{name: "failure", err: errDownload, expected: errDownload},
+		{name: "saved but not private", err: errNotPrivate, stderr: "Warning: " + errNotPrivate.Error() + "\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+
+			assert.Equal(t, tt.expected, downloadResult(&stderr, tt.err))
+			assert.Equal(t, tt.stderr, stderr.String())
 		})
 	}
 }
