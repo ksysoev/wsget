@@ -389,11 +389,6 @@ func (c *Content) MoveToPrevWord() string {
 
 	pos := c.pos - 1
 
-	// Handle case where case in the beginning of the word
-	if pos > 0 && isWord(c.text[pos]) {
-		pos--
-	}
-
 	// Move to the end of previous word
 	for pos > 0 && !isWord(c.text[pos]) {
 		pos--
@@ -414,11 +409,6 @@ func (c *Content) DeleteToPrevWord() string {
 	}
 
 	pos := c.pos - 1
-
-	// Handle case where case in the beginning of the word
-	if pos > 0 && isWord(c.text[pos]) {
-		pos--
-	}
 
 	// Move to the end of previous word
 	for pos > 0 && !isWord(c.text[pos]) {
