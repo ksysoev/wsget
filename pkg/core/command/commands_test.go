@@ -1,6 +1,8 @@
 package command
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -205,62 +207,112 @@ func TestPrintMsg_Execute(t *testing.T) {
 func TestCmdEdit_Execute(t *testing.T) {
 	t.Parallel()
 
+	nextCmd := NewPrintMsg(core.Message{Type: core.Request, Data: "mock"})
+
 	tests := []struct {
-		name             string
-		mockCommandError error
-		mockCreateCmd    core.Executer
-		mockCreateCmdErr error
-		expectedNextCmd  core.Executer
-		expectedErr      error
-		mockRawCommand   string
+		setup       func(exCtx *core.MockExecutionContext)
+		expectedCmd core.Executer
+		expectedErr error
+		name        string
 	}{
 		{
-			name:             "ValidCommand",
-			mockCommandError: nil,
-			mockRawCommand:   "test-command",
-			mockCreateCmd:    NewPrintMsg(core.Message{Type: core.Request, Data: "mock"}),
-			expectedNextCmd:  NewPrintMsg(core.Message{Type: core.Request, Data: "mock"}),
-			expectedErr:      nil,
+			name: "valid command",
+			setup: func(exCtx *core.MockExecutionContext) {
+				exCtx.EXPECT().CommandMode("").Return("test-command", nil)
+				exCtx.EXPECT().CreateCommand("test-command").Return(nextCmd, nil)
+			},
+			expectedCmd: nextCmd,
 		},
 		{
-			name:             "CreateCommandError",
-			mockCommandError: nil,
-			mockRawCommand:   "invalidCommand",
-			mockCreateCmd:    nil,
-			mockCreateCmdErr: assert.AnError,
-			expectedNextCmd:  nil,
-			expectedErr:      assert.AnError,
+			name: "invalid command is reported and is not an error",
+			setup: func(exCtx *core.MockExecutionContext) {
+				exCtx.EXPECT().CommandMode("").Return("wiat 5", nil)
+				exCtx.EXPECT().CreateCommand("wiat 5").Return(nil, &ErrUnknownCommand{"wiat"})
+				exCtx.EXPECT().Print("Invalid command: wiat 5 (unknown command: wiat)\n", color.FgRed).Return(nil)
+			},
 		},
 		{
-			name:             "EmptyRawCommand",
-			mockCommandError: nil,
-			mockRawCommand:   "",
-			mockCreateCmd:    nil,
-			mockCreateCmdErr: nil,
-			expectedNextCmd:  nil,
-			expectedErr:      nil, // Assuming it's valid to return no command or error.
+			name: "failure to report an invalid command",
+			setup: func(exCtx *core.MockExecutionContext) {
+				exCtx.EXPECT().CommandMode("").Return("wiat 5", nil)
+				exCtx.EXPECT().CreateCommand("wiat 5").Return(nil, &ErrUnknownCommand{"wiat"})
+				exCtx.EXPECT().Print(mock.Anything, color.FgRed).Return(assert.AnError)
+			},
+			expectedErr: assert.AnError,
+		},
+		{
+			name: "empty command",
+			setup: func(exCtx *core.MockExecutionContext) {
+				exCtx.EXPECT().CommandMode("").Return("", nil)
+			},
+		},
+		{
+			name: "command mode fails",
+			setup: func(exCtx *core.MockExecutionContext) {
+				exCtx.EXPECT().CommandMode("").Return("", core.ErrInterrupted)
+			},
+			expectedErr: core.ErrInterrupted,
 		},
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			exCtx := core.NewMockExecutionContext(t)
-			exCtx.EXPECT().CommandMode("").Return(tt.mockRawCommand, tt.mockCommandError).Maybe()
-			exCtx.EXPECT().CreateCommand(tt.mockRawCommand).Return(tt.mockCreateCmd, tt.mockCreateCmdErr).Maybe()
-			exCtx.EXPECT().Print("Invalid command: "+tt.mockRawCommand+"\n", color.FgRed).Return(nil).Maybe()
+			tt.setup(exCtx)
 
-			cmd := NewCmdEdit()
-			nextCmd, err := cmd.Execute(exCtx)
+			cmd, err := NewCmdEdit().Execute(exCtx)
 
-			if tt.expectedErr != nil {
-				assert.ErrorIs(t, err, tt.expectedErr)
-				assert.Nil(t, nextCmd)
-			} else {
-				assert.NoError(t, err)
-				assert.Equal(t, tt.expectedNextCmd, nextCmd)
+			assert.ErrorIs(t, err, tt.expectedErr)
+			assert.Equal(t, tt.expectedCmd, cmd)
+		})
+	}
+}
+
+// TestCmdEdit_InvalidCommandKeepsSessionRunning runs a real CLI with the real command factory:
+// after each command that can't be created the session must still serve the next key event.
+func TestCmdEdit_InvalidCommandKeepsSessionRunning(t *testing.T) {
+	t.Parallel()
+
+	invalid := map[string]string{
+		"wiat 5":        "unknown command: wiat",
+		"wait abc":      "invalid timeout: abc",
+		"send":          "empty request",
+		"repeat 2 wiat": "unknown command: wiat",
+	}
+
+	for raw, reason := range invalid {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+
+			wsConn := core.NewMockConnectionHandler(t)
+			wsConn.EXPECT().SetOnMessage(mock.Anything)
+			wsConn.EXPECT().Ping(mock.Anything).Return(nil).Once()
+
+			editor := core.NewMockEditor(t)
+			editor.EXPECT().SetInput(mock.Anything)
+			editor.EXPECT().CommandMode(mock.Anything, "").Return(raw, nil).Once()
+			editor.EXPECT().CommandMode(mock.Anything, "").Return("ping", nil).Once()
+
+			var output bytes.Buffer
+
+			cli := core.NewCLI(NewFactory(nil), wsConn, &output, editor, core.NewMockFormater(t))
+			done := make(chan error, 1)
+
+			go func() { done <- cli.Run(context.Background(), core.RunOptions{}) }()
+
+			cli.OnKeyEvent(core.KeyEvent{Rune: ':'})
+			cli.OnKeyEvent(core.KeyEvent{Rune: ':'})
+			cli.OnKeyEvent(core.KeyEvent{Key: core.KeyEsc})
+
+			select {
+			case err := <-done:
+				assert.ErrorIs(t, err, core.ErrExit)
+				assert.Contains(t, output.String(), "Invalid command: "+raw+" ("+reason+")\n")
+				assert.Contains(t, output.String(), "<- pong")
+			case <-time.After(5 * time.Second):
+				t.Fatal("session did not end after the exit key")
 			}
 		})
 	}

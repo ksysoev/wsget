@@ -142,7 +142,7 @@ Use Enter to input request and send it, Ctrl+C to exit
 | **Enter** | Enter request editing mode. |
 | **Ctrl + B** | Enter binary editor mode to compose and send a binary WebSocket message. |
 | **Ctrl + L** | Clear the terminal and redisplay the welcome message. |
-| **:** | Enter command mode to execute a specific command. |
+| **:** | Enter command mode to execute a specific command. An invalid command prints an error and the session goes on. |
 
 
 ## Request/Command Editor Mode Keyboard Shortcuts
