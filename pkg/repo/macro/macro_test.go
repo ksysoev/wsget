@@ -573,6 +573,10 @@ func TestMacro_LoadMacroForDomain_HostMatching(t *testing.T) {
 		{name: "leading dot and the domain itself", domains: ".example.com", host: "example.com"},
 		{name: "leading dot and a host with the same ending", domains: ".example.com", host: "notexample.com"},
 		{name: "second domain of the file", domains: "other.com, example.com", host: "example.com", want: true},
+		{name: "capital letters in the host", domains: "example.com", host: "API.Example.COM", want: true},
+		{name: "capital letters in the domain", domains: "Example.COM", host: "example.com", want: true},
+		{name: "capital letters in a domain with a leading dot", domains: ".Example.COM", host: "api.example.com", want: true},
+		{name: "capital letters in a host with the same ending", domains: "example.com", host: "NotExample.com"},
 	}
 
 	for _, tt := range tests {
@@ -634,6 +638,8 @@ func TestRepo_FindDuplicate(t *testing.T) {
 		{name: "new macro in the update", domains: "example.com", other: "api.example.com", macros: "a b", replaced: "example.com", want: "b", wantHost: "api.example.com"},
 		{name: "wider domain in the update", domains: "example.com", other: "example.com", macros: "a", replaced: "api.example.com", want: "a", wantHost: "example.com"},
 		{name: "domain itself in the update", domains: "example.com", other: "example.com", macros: "a", replaced: ".example.com", want: "a", wantHost: "example.com"},
+		{name: "domains in different case", domains: "example.com", other: "API.Example.com", macros: "a", want: "a", wantHost: "API.Example.com"},
+		{name: "duplicate of the replaced file in different case", domains: "Example.com", other: "example.com", macros: "a", replaced: "EXAMPLE.com"},
 	}
 
 	for _, tt := range tests {

@@ -66,8 +66,13 @@ func (m *Repo) merge(macro *Repo) error {
 // matchesHost reports whether one of the macro's domains is the given host or a parent domain of it.
 // The domain example.com matches example.com and api.example.com, but not notexample.com.
 // A domain with a leading dot, such as .example.com, matches only the subdomains.
+// Letter case is ignored, as host names are case-insensitive.
 func (m *Repo) matchesHost(host string) bool {
+	host = strings.ToLower(host)
+
 	for _, domain := range m.domains {
+		domain = strings.ToLower(domain)
+
 		if host == domain || strings.HasSuffix(host, "."+strings.TrimPrefix(domain, ".")) {
 			return true
 		}

@@ -209,7 +209,7 @@ Binary editor mode is entered from connection mode with **Ctrl + B**. It allows 
 
 ## Macros
 
-`wsget` provides a possibility for customization. You can create your sets of macros with a configuration file. the file should be located at `~/.wsget/macro/your_configuration.yaml`. `wsget` will read all files from this directory and use only configuration files that match the WebSocket connection hostname. A domain matches the host with that name and its subdomains: `example.com` is used for `example.com` and `api.example.com`, but not for `notexample.com`.
+`wsget` provides a possibility for customization. You can create your sets of macros with a configuration file. the file should be located at `~/.wsget/macro/your_configuration.yaml`. `wsget` will read all files from this directory and use only configuration files that match the WebSocket connection hostname. A domain matches the host with that name and its subdomains: `example.com` is used for `example.com` and `api.example.com`, but not for `notexample.com`. Upper and lower case letters in host names are treated as the same.
 
 ```yaml
 version: "1"
