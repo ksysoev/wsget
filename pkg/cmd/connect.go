@@ -18,6 +18,7 @@ import (
 	"github.com/ksysoev/wsget/pkg/core/edit"
 	"github.com/ksysoev/wsget/pkg/core/formater"
 	"github.com/ksysoev/wsget/pkg/input"
+	"github.com/ksysoev/wsget/pkg/output"
 	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/ksysoev/wsget/pkg/repo/macro"
 	"github.com/ksysoev/wsget/pkg/terminal"
@@ -106,6 +107,8 @@ func createConnectRunner(args *flags) func(cmd *cobra.Command, args []string) er
 // ends the way it was asked to: ctx is cancelled, Ctrl+C is pressed while connecting or while a command runs, an
 // exit command completes, or the server closes the connection normally with no command queued by -r, -w or -i left
 // unfinished.
+// Once the session is interrupted, output that its reader does not take within output.DrainTime is dropped, with a
+// warning on stderr.
 // A session that ends with an error writes one "Error: ..." line to stderr and returns that error as a
 // reportedError, so the caller exits with a non-zero code without printing it again.
 func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error {
@@ -118,6 +121,10 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return fmt.Errorf("invalid arguments: %w", err)
 	}
 
+	// ctx is still the context of the whole session here, so dropped output ends the session as a signal does.
+	limit := output.NewLimit(ctx, cancel)
+	stdout := limit.Writer(os.Stdout)
+
 	wsOpts := &ws.Options{
 		SkipSSLVerification: args.insecure,
 		Headers:             args.headers,
@@ -128,7 +135,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	}
 
 	if args.verbose {
-		wsOpts.Output = os.Stdout
+		wsOpts.Output = stdout
 	}
 
 	wsConn, err := ws.New(wsURL, wsOpts)
@@ -186,9 +193,9 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		cmdFactory = command2.NewFactory(nil)
 	}
 
-	editor := edit.NewMultiMode(os.Stdout, reqHistory, cmdHistory, binHistory)
+	editor := edit.NewMultiMode(stdout, reqHistory, cmdHistory, binHistory)
 
-	client := core.NewCLI(cmdFactory, wsConn, os.Stdout, editor, formater.NewFormat(terminal.IsTerminal(os.Stdout)))
+	client := core.NewCLI(cmdFactory, wsConn, stdout, editor, formater.NewFormat(terminal.IsTerminal(stdout)))
 
 	inputEnabled := !args.noInput && isatty.IsTerminal(os.Stdin.Fd())
 	uiInteractive := inputEnabled && isatty.IsTerminal(os.Stdout.Fd())
@@ -198,8 +205,12 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return fmt.Errorf("failed to initialize run options: %w", err)
 	}
 
+	opts.OutputLimit = limit
+
 	if outputFile != nil {
 		defer func() { _ = outputFile.Close() }()
+
+		opts.OutputFile = limit.Writer(outputFile)
 	}
 
 	// sessionCtx is cancelled only by the caller or by Ctrl+C before the session runs; ctx below is also cancelled
@@ -210,6 +221,10 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	keys := input.NewGate(client, cancel)
 
 	eg, ctx := errgroup.WithContext(ctx)
+
+	// The keyboard outlives the connection: Ctrl+C must work until the client has written its output.
+	keysCtx, stopKeys := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopKeys()
 
 	if inputEnabled {
 		keyboard := input.NewKeyboard(keys)
@@ -223,7 +238,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		defer keyboard.Close()
 
 		eg.Go(func() error {
-			if err := keyboard.Run(ctx); err != nil {
+			if err := keyboard.Run(keysCtx); err != nil {
 				return fmt.Errorf("keyboard input failed: %w", err)
 			}
 
@@ -248,6 +263,8 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	var cliErr, outputErr error
 
 	eg.Go(func() error {
+		defer stopKeys()
+
 		select {
 		case <-ctx.Done():
 		case <-wsConn.Ready():
@@ -297,6 +314,10 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	})
 
 	reportRunError(os.Stderr, err)
+
+	if limit.Dropped() {
+		_, _ = fmt.Fprintln(os.Stderr, "Warning: not all output was written, because its reader did not take it in time")
+	}
 
 	return sessionResult(err)
 }

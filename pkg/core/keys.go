@@ -20,13 +20,52 @@ type keyQueue struct {
 	interrupt func()
 	// emptied is closed when the last pending key is taken. It is nil while nobody waits for that.
 	emptied chan struct{}
+	// limit is started while Ctrl+C is pending. It is nil if there is no limit.
+	limit   OutputLimit
 	pending []KeyEvent
 	mu      sync.Mutex
+	// taken is the last key that was taken.
+	taken KeyEvent
 	// delivering tells that a goroutine is handing over the pending keys.
 	delivering bool
+	// ended tells that the run is over, so a key that is taken no longer stops the limit.
+	ended bool
 }
 
-// push adds event to the queue. If the event is Ctrl+C, it interrupts the running operation.
+// setLimit sets the limit that Ctrl+C starts. If Ctrl+C is already pending, it is started at once.
+func (q *keyQueue) setLimit(limit OutputLimit) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.limit = limit
+
+	if q.containsCtrlC() {
+		q.startLimit()
+	}
+}
+
+// startLimit starts the limit if there is one. The caller must hold the lock.
+func (q *keyQueue) startLimit() {
+	if q.limit != nil {
+		q.limit.Start()
+	}
+}
+
+// end tells that the run is over. It starts the limit, or keeps it started, if Ctrl+C is pending, or if the run was
+// interrupted by a key and that key is Ctrl+C.
+func (q *keyQueue) end(interrupted bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.ended = true
+
+	if q.containsCtrlC() || interrupted && q.taken.Key == KeyCtrlC {
+		q.startLimit()
+	}
+}
+
+// push adds event to the queue. If the event is Ctrl+C, it interrupts the running operation and starts the limit for
+// the output.
 // It returns true if the caller has to start delivering the keys, because nobody does it yet.
 func (q *keyQueue) push(event KeyEvent) bool {
 	q.mu.Lock()
@@ -34,8 +73,12 @@ func (q *keyQueue) push(event KeyEvent) bool {
 
 	q.pending = append(q.pending, event)
 
-	if event.Key == KeyCtrlC && q.interrupt != nil {
-		q.interrupt()
+	if event.Key == KeyCtrlC {
+		q.startLimit()
+
+		if q.interrupt != nil {
+			q.interrupt()
+		}
 	}
 
 	start := !q.delivering
@@ -66,11 +109,18 @@ func (q *keyQueue) first() (KeyEvent, bool) {
 }
 
 // next removes the oldest pending key and returns the one after it, as first does.
+// Ctrl+C that was taken stops the limit for the output: it may only close the fuzzy search. If it ends the run, end
+// starts the limit again.
 func (q *keyQueue) next() (KeyEvent, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	q.taken = q.pending[0]
 	q.pending = q.pending[1:]
+
+	if q.taken.Key == KeyCtrlC && q.limit != nil && !q.ended && !q.containsCtrlC() {
+		q.limit.Stop()
+	}
 
 	return q.head()
 }

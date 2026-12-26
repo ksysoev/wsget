@@ -79,9 +79,24 @@ type CLI struct {
 }
 
 type RunOptions struct {
-	OutputFile  io.Writer
+	OutputFile io.Writer
+	// OutputLimit limits how long the output of the CLI, the output file included, may block after Ctrl+C.
+	// If it is nil, the end of the run waits until everything is written.
+	OutputLimit OutputLimit
 	Commands    []Executer
 	Interactive bool
+}
+
+// OutputLimit limits how long writes may block once the session is interrupted. Its methods must not block.
+type OutputLimit interface {
+	// Start tells that the session was interrupted. From then on the time for writes is limited.
+	// It does nothing if the limit is started already.
+	Start()
+	// Stop tells that the session goes on, so writes may take as long as they need again.
+	Stop()
+	// Finish tells that all the output of the session is written or dropped. If the limit is started, it gives some
+	// time to the codes that restore the terminal.
+	Finish()
 }
 
 type Formater interface {
@@ -218,13 +233,21 @@ func (c *CLI) takeHeld() (Message, bool) {
 // the error of a failed command, or the context's error when ctx is cancelled before the last
 // of them ran. A completed exit command, or a command interrupted by Ctrl+C, is returned as ErrExit and
 // does not match it. If a held message fails to print after an exit command, that error is returned instead.
+// Ctrl+C starts opts.OutputLimit until the key is taken by something that goes on, such as the fuzzy search.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
+	c.keys.setLimit(opts.OutputLimit)
+
 	defer func() {
-		close(c.done)
+		if opts.OutputLimit != nil {
+			opts.OutputLimit.Finish()
+		}
 
 		if opts.Interactive {
 			c.showCursor()
 		}
+
+		// Last, because Ctrl+C must work until everything is written.
+		close(c.done)
 	}()
 
 	if opts.Interactive {
@@ -236,13 +259,17 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 
 	err := c.run(ctx, exCtx, opts.Commands)
 
+	// Without a cancelled context, it is a key that has interrupted the run.
+	c.keys.end(ctx.Err() == nil && errors.Is(err, ErrInterrupted))
+
+	flushErr := c.flushHeld(exCtx)
+
 	// Ctrl+C that arrives just as a send completes can still close the connection, which cancels ctx. The user
-	// ended the session then, not the connection. Checked before the flush: Ctrl+C pressed during it ends nothing.
+	// ended the session then, not the connection. The same holds for Ctrl+C pressed after the connection has ended,
+	// while the output is still being written.
 	if ctx.Err() != nil && c.keys.hasCtrlC() {
 		err = errCtrlC
 	}
-
-	flushErr := c.flushHeld(exCtx)
 
 	// Only a completed exit command would hide the loss behind a success. An interrupt stays quiet, and the error
 	// of a failed command says more.
@@ -298,12 +325,18 @@ func (c *CLI) run(ctx context.Context, exCtx ExecutionContext, cmds []Executer) 
 			continue
 		}
 
+		// Ctrl+C ends the session once it is taken, so no new message is printed before that.
+		messages := c.messages
+		if c.keys.hasCtrlC() {
+			messages = nil
+		}
+
 		select {
 		case event := <-c.inputStream:
 			if err := c.handleKeyEvent(exCtx, event); err != nil {
 				return err
 			}
-		case msg := <-c.messages:
+		case msg := <-messages:
 			if err := c.printMessage(exCtx, msg); err != nil {
 				return err
 			}

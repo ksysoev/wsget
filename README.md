@@ -133,6 +133,8 @@ The exit code tells a script whether the session ended the way it was asked to:
 
 A session that fails after it was set up prints its error once and does not print the usage text.
 
+wsget waits for a slow reader of its output (stdout or the file given with `-o`, such as a named pipe) as long as it takes. But an interruption (Ctrl+C or a signal) ends the session also while the reader takes nothing: output that is not written yet gets about 1 second in total, then wsget drops the rest. The last message can be cut in the middle. The exit code is still `0`, and stderr has one line that starts with `Warning: not all output was written`. If the reader takes everything in time, there is no warning.
+
 Example:
 
 ```
