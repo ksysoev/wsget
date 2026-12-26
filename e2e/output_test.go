@@ -111,6 +111,27 @@ func TestJSONMessage_KeepsLargeNumbers(t *testing.T) {
 	assert.Equal(t, msg+"\n\n"+msg+"\n\n", string(content))
 }
 
+func TestJSONMessage_EscapesKeys(t *testing.T) {
+	srv := startServer(t, echo)
+	path := filepath.Join(t.TempDir(), "output.txt")
+
+	const msg = `{"a\\b":{"k\"x":1}}`
+
+	script := writeScript(t, "send "+msg, "wait 5", "exit")
+
+	res := runWsget(t, srv.url, "-i", script, "-o", path)
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, []message{text(msg)}, srv.messages())
+
+	const printed = "{\n  \"a\\\\b\": {\n    \"k\\\"x\": 1\n  }\n}\n"
+	assert.Equal(t, "->\n"+printed+"<-\n"+printed, res.stdout)
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, msg+"\n\n"+msg+"\n\n", string(content))
+}
+
 func TestOutputFile_KeptWhenConnectionFails(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)
