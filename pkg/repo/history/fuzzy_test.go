@@ -1,6 +1,8 @@
 package history
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -326,4 +328,78 @@ func TestFuzzySearch_DeduplicationKeepsHighestScore(t *testing.T) {
 	}
 
 	assert.Equal(t, 2, len(matches), "Should return 2 unique matches")
+}
+
+func TestFuzzySearch_Order(t *testing.T) {
+	// More than 12 matches: sort.Slice happens to keep the order of shorter slices.
+	const count = 15
+
+	saved := make([]string, count)
+	for i := range saved {
+		saved[i] = fmt.Sprintf("request %02d", i+1)
+	}
+
+	newestFirst := slices.Clone(saved)
+	slices.Reverse(newestFirst)
+
+	tests := []struct {
+		name     string
+		query    string
+		requests []string
+		expected []string
+	}{
+		{
+			name:     "equal matches are listed newest first",
+			query:    "r",
+			requests: saved,
+			expected: newestFirst,
+		},
+		{
+			name:     "repeated requests are listed once at their newest use",
+			query:    "r",
+			requests: slices.Concat(saved, []string{"request 03", "request 07", "request 03"}),
+			expected: slices.Concat(
+				[]string{"request 03", "request 07"},
+				slices.DeleteFunc(slices.Clone(newestFirst), func(req string) bool {
+					return req == "request 03" || req == "request 07"
+				}),
+			),
+		},
+		{
+			name:     "better matches come first whatever their age",
+			query:    "r",
+			requests: slices.Concat([]string{"get report"}, saved, []string{"get rate"}),
+			// A match at the start of the request is better than one at the start of a later word.
+			expected: slices.Concat(newestFirst, []string{"get rate", "get report"}),
+		},
+		{
+			name:     "empty query lists every request newest first",
+			query:    "",
+			requests: slices.Concat(saved, []string{"request 03"}),
+			expected: slices.Concat(
+				[]string{"request 03"},
+				slices.DeleteFunc(slices.Clone(newestFirst), func(req string) bool {
+					return req == "request 03"
+				}),
+			),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHistory("test")
+			for _, req := range tt.requests {
+				h.AddRequest(req)
+			}
+
+			matches := h.FuzzySearch(tt.query)
+
+			listed := make([]string, len(matches))
+			for i, match := range matches {
+				listed[i] = match.Request
+			}
+
+			assert.Equal(t, tt.expected, listed)
+		})
+	}
 }
