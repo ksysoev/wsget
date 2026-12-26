@@ -269,6 +269,22 @@ func TestBlockedOutput_SignalAfterServerClosed(t *testing.T) {
 	assertDropped(t, p, interrupted)
 }
 
+func TestBlockedOutput_SignalEndsSessionOfServerThatOnlySends(t *testing.T) {
+	// It never reads, so it does not answer when wsget closes the connection.
+	srv := startServer(t, func(ctx context.Context, _ *server, c *websocket.Conn) {
+		for c.Write(ctx, websocket.MessageText, []byte(flood)) == nil {
+		}
+	})
+
+	p, _, r := startPiped(t, t.TempDir(), false, srv.url, "--no-input")
+	waitForStart(t, r, "<-\n")
+
+	interrupted := time.Now()
+
+	p.signal(t, syscall.SIGTERM)
+	assertDropped(t, p, interrupted)
+}
+
 func TestBlockedOutput_SignalEndsSessionWithStderrInSamePipe(t *testing.T) {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
