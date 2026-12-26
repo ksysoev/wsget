@@ -328,6 +328,25 @@ func TestDownload_RecordsAtSignInPath(t *testing.T) {
 	assert.Contains(t, string(saved), "source: "+httpServ.URL+"/pkg@1.0/macro.yaml\n")
 }
 
+func TestDownload_AcceptsAtSignAfterPath(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/pkg/macro.yaml?email=a@b.com", r.URL.String())
+
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	path := filepath.Join(t.TempDir(), "macro.yaml")
+
+	require.NoError(t, Download(context.Background(), path, httpServ.URL+"/pkg/macro.yaml?email=a@b.com#c@d.com"))
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "source: "+httpServ.URL+"/pkg/macro.yaml\n")
+}
+
 func TestDownload_KeepsURLSecretsOutOfFile(t *testing.T) {
 	const validConfig = "version: 1\nsource: old\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
 
@@ -556,6 +575,26 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			expected: `fail to download macro: Get "http://` + refused + `/***@example.com/m.yaml": dial tcp ` + refused,
 		},
 		{
+			name:     "password with a slash and a ?",
+			url:      "http://" + refused + "/en:SECRET?SECRET@example.com/m.yaml",
+			expected: `fail to download macro: Get "http://` + refused + `/***": dial tcp ` + refused,
+		},
+		{
+			name:     "redirect to an address with a password with a slash and a ?",
+			url:      redirectTo("http://" + refused + "/en:SECRET?SECRET@example.com/m.yaml"),
+			expected: `fail to download macro: Get "http://` + refused + `/***": dial tcp ` + refused,
+		},
+		{
+			name:     "password with a slash and a #",
+			url:      "http://" + refused + "/en:SECRET#SECRET@example.com/m.yaml",
+			expected: `fail to download macro: Get "http://` + refused + `/***": dial tcp ` + refused,
+		},
+		{
+			name:     "redirect to an address with a password with a slash and a #",
+			url:      redirectTo("http://" + refused + "/en:SECRET#SECRET@example.com/m.yaml"),
+			expected: `fail to download macro: Get "http://` + refused + `/***": dial tcp ` + refused,
+		},
+		{
 			name:     "redirect to an invalid address",
 			url:      redirectTo("http://127.0.0.1:1/%zz?token=SECRET"),
 			expected: "fail to download macro: server redirected to an invalid URL",
@@ -668,7 +707,7 @@ func TestShownURL(t *testing.T) {
 		expected string
 	}{
 		{name: "no path", url: "http://example.com", expected: "http://example.com"},
-		{name: "no @ in the path", url: "https://SECRET@example.com:8080/a//b?t=SECRET@x#SECRET@x", expected: "https://example.com:8080/a//b"},
+		{name: "no @ after the host", url: "https://SECRET@example.com:8080/a//b?t=SECRET#SECRET", expected: "https://example.com:8080/a//b"},
 		{name: "escaped path", url: "http://example.com/a%2Fb/my%20file", expected: "http://example.com/a%2Fb/my%20file"},
 		{name: "password in the path", url: "http://tok.invalid/en:SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
 		{name: "token without a password", url: "http://tok.invalid/SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
@@ -677,6 +716,17 @@ func TestShownURL(t *testing.T) {
 		{name: "host and port before the slash", url: "http://alice:123/SECRET@example.com/feed", expected: "http://alice:123/***@example.com/feed"},
 		{name: "escaped characters around the @", url: "http://tok.invalid/SECRET%2FSECRET@example.com/a%2Fb", expected: "http://tok.invalid/***@example.com/a%2Fb"},
 		{name: "percent-encoded @", url: "http://example.com/pkg%401.0/feed", expected: "http://example.com/pkg%401.0/feed"},
+		{name: "password with a slash and a ?", url: "http://tok.invalid/en:SECRET?SECRET@example.com/feed", expected: "http://tok.invalid/***"},
+		{name: "password with a slash and a #", url: "http://tok.invalid/en:SECRET#SECRET@example.com/feed", expected: "http://tok.invalid/***"},
+		{name: "password with a slash, a ? and a #", url: "http://tok.invalid/en:SECRET?SECRET#SECRET@example.com/feed", expected: "http://tok.invalid/***"},
+		{name: "token with a slash and a ?", url: "http://tok.invalid/SECRET?SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "token with a slash and a #", url: "http://tok.invalid/SECRET#SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "@ in the path and the query string", url: "http://tok.invalid/SECRET@SECRET?SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "@ in the path and the fragment", url: "http://tok.invalid/SECRET@SECRET#SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "@ only in the path", url: "http://tok.invalid/SECRET@example.com/feed?t=SECRET#SECRET", expected: "http://tok.invalid/***@example.com/feed"},
+		{name: "percent-encoded @ after the path", url: "http://example.com/feed?t=SECRET%40x#SECRET%40x", expected: "http://example.com/feed"},
+		{name: "no path and an @ in the query string", url: "http://example.com?t=SECRET@x", expected: "http://example.com"},
+		{name: "only a slash and an @ in the fragment", url: "http://example.com/#SECRET@x", expected: "http://example.com/"},
 	}
 
 	for _, tt := range tests {

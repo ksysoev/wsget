@@ -94,6 +94,30 @@ func TestConnection_Connect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
+			name:     "password with a slash and a ?",
+			url:      "ws://" + refused + "/en:SECRET?SECRET@example.com/feed",
+			expected: `Get "http://` + refused + `/***": dial tcp ` + refused,
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name:     "redirect to an address with a password with a slash and a ?",
+			url:      redirectTo("ws://" + refused + "/en:SECRET?SECRET@example.com/feed"),
+			expected: `Get "http://` + refused + `/***": dial tcp ` + refused,
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name:     "password with a slash and a #",
+			url:      "ws://" + refused + "/en:SECRET#SECRET@example.com/feed",
+			expected: `Get "http://` + refused + `/***": dial tcp ` + refused,
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name:     "redirect to an address with a password with a slash and a #",
+			url:      redirectTo("ws://" + refused + "/en:SECRET#SECRET@example.com/feed"),
+			expected: `Get "http://` + refused + `/***": dial tcp ` + refused,
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
 			name:     "redirect to a malformed address",
 			url:      redirectTo("ws://" + refused + "/%zz?token=SECRET"),
 			expected: errInvalidRedirect.Error(),
@@ -129,7 +153,7 @@ func TestShownURL(t *testing.T) {
 		expected string
 	}{
 		{name: "no path", url: "http://example.com", expected: "http://example.com"},
-		{name: "no @ in the path", url: "https://SECRET@example.com:8080/a//b?t=SECRET@x#SECRET@x", expected: "https://example.com:8080/a//b"},
+		{name: "no @ after the host", url: "https://SECRET@example.com:8080/a//b?t=SECRET#SECRET", expected: "https://example.com:8080/a//b"},
 		{name: "escaped path", url: "http://example.com/a%2Fb/my%20file", expected: "http://example.com/a%2Fb/my%20file"},
 		{name: "password in the path", url: "http://tok.invalid/en:SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
 		{name: "token without a password", url: "http://tok.invalid/SECRET@example.com/feed", expected: "http://tok.invalid/***@example.com/feed"},
@@ -138,6 +162,17 @@ func TestShownURL(t *testing.T) {
 		{name: "host and port before the slash", url: "http://alice:123/SECRET@example.com/feed", expected: "http://alice:123/***@example.com/feed"},
 		{name: "escaped characters around the @", url: "http://tok.invalid/SECRET%2FSECRET@example.com/a%2Fb", expected: "http://tok.invalid/***@example.com/a%2Fb"},
 		{name: "percent-encoded @", url: "http://example.com/pkg%401.0/feed", expected: "http://example.com/pkg%401.0/feed"},
+		{name: "password with a slash and a ?", url: "http://tok.invalid/en:SECRET?SECRET@example.com/feed", expected: "http://tok.invalid/***"},
+		{name: "password with a slash and a #", url: "http://tok.invalid/en:SECRET#SECRET@example.com/feed", expected: "http://tok.invalid/***"},
+		{name: "password with a slash, a ? and a #", url: "http://tok.invalid/en:SECRET?SECRET#SECRET@example.com/feed", expected: "http://tok.invalid/***"},
+		{name: "token with a slash and a ?", url: "http://tok.invalid/SECRET?SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "token with a slash and a #", url: "http://tok.invalid/SECRET#SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "@ in the path and the query string", url: "http://tok.invalid/SECRET@SECRET?SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "@ in the path and the fragment", url: "http://tok.invalid/SECRET@SECRET#SECRET@example.com", expected: "http://tok.invalid/***"},
+		{name: "@ only in the path", url: "http://tok.invalid/SECRET@example.com/feed?t=SECRET#SECRET", expected: "http://tok.invalid/***@example.com/feed"},
+		{name: "percent-encoded @ after the path", url: "http://example.com/feed?t=SECRET%40x#SECRET%40x", expected: "http://example.com/feed"},
+		{name: "no path and an @ in the query string", url: "http://example.com?t=SECRET@x", expected: "http://example.com"},
+		{name: "only a slash and an @ in the fragment", url: "http://example.com/#SECRET@x", expected: "http://example.com/"},
 	}
 
 	for _, tt := range tests {
@@ -150,11 +185,11 @@ func TestShownURL(t *testing.T) {
 	}
 }
 
-func TestConnection_Connect_AcceptsAtSignInPath(t *testing.T) {
-	paths := make(chan string, 1)
+func TestConnection_Connect_AcceptsAtSign(t *testing.T) {
+	urls := make(chan string, 1)
 
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths <- r.URL.Path
+		urls <- r.URL.String()
 
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -165,13 +200,13 @@ func TestConnection_Connect_AcceptsAtSignInPath(t *testing.T) {
 	}))
 	defer s.Close()
 
-	conn, err := New("ws://"+s.Listener.Addr().String()+"/pkg@1.0/feed", nil)
+	conn, err := New("ws://"+s.Listener.Addr().String()+"/pkg@1.0/feed?email=a@b.com#c@d.com", nil)
 	require.NoError(t, err)
 
 	conn.SetOnMessage(func(context.Context, []byte, bool) {})
 
 	assert.ErrorIs(t, conn.Connect(context.Background()), ErrNormalClosure)
-	assert.Equal(t, "/pkg@1.0/feed", <-paths)
+	assert.Equal(t, "/pkg@1.0/feed?email=a@b.com", <-urls)
 }
 
 func TestConnection_Connect_SendsURLSecretsToServer(t *testing.T) {

@@ -95,6 +95,16 @@ func TestConnect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			reason: `Get "http://` + refused + `/***@example.com/feed": dial tcp ` + refused + `: `,
 		},
 		{
+			name:   "password with a slash and a ?",
+			url:    "ws://" + refused + "/alice:PASS?WORD@example.com/feed",
+			reason: `Get "http://` + refused + `/***": dial tcp ` + refused + `: `,
+		},
+		{
+			name:   "password with a slash and a #",
+			url:    "ws://" + refused + "/alice:PASS#WORD@example.com/feed",
+			reason: `Get "http://` + refused + `/***": dial tcp ` + refused + `: `,
+		},
+		{
 			name:   "malformed address",
 			url:    "ws://alice:PASS/WORD@" + refused + "/feed?token=SECRET",
 			reason: "invalid URL",

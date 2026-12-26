@@ -167,6 +167,7 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // User-Agent and Origin. A redirect from ws to wss on the default ports of the same host keeps them.
 // The error of a failed attempt shows a URL only without credentials, query string and fragment, because these can hold secrets.
 // A path that contains an @ is shown as *** up to its last @, because it can hold credentials too.
+// If the query string or the fragment contains an @, the whole path is shown as ***, for the same reason.
 // The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
 	if c.onMessage == nil {

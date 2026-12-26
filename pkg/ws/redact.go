@@ -45,11 +45,17 @@ func (r *urlRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 // If the path contains an @, everything between its first slash and its last @ is shown as ***: when a user name or
 // token has an unescaped slash, the text before the slash is parsed as the host, and the rest of the credentials as
 // the path. Valid paths can contain an @ too, and the two cannot be told apart. A percent-encoded @ does not count.
+// If the query string or the fragment contains an @, the whole path is shown as ***, unless it is empty or only a slash:
+// such credentials can also have an unescaped ? or # after the slash, and then the path ends inside them.
 func shownURL(u *url.URL) string {
 	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
 	path := u.EscapedPath()
 
-	if i := strings.LastIndex(path, "@"); i >= 0 {
+	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.EscapedFragment(), "@") {
+		if path != "" && path != "/" {
+			path = "/***"
+		}
+	} else if i := strings.LastIndex(path, "@"); i >= 0 {
 		path = "/***" + path[i:]
 	}
 
