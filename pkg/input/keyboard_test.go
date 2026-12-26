@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/stretchr/testify/assert"
 )
@@ -122,6 +123,43 @@ func TestNeedsApplicationKeys(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.term, func(t *testing.T) {
 			assert.Equal(t, tt.want, needsApplicationKeys(tt.term))
+		})
+	}
+}
+
+// TestKeyCodes checks the keys of the core package against the library: Run passes its codes on as they are.
+func TestKeyCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		key  core.Key
+		want keyboard.Key
+	}{
+		{name: "Esc", key: core.KeyEsc, want: keyboard.KeyEsc},
+		{name: "Ctrl+B", key: core.KeyCtrlB, want: keyboard.KeyCtrlB},
+		{name: "Ctrl+C", key: core.KeyCtrlC, want: keyboard.KeyCtrlC},
+		{name: "Ctrl+D", key: core.KeyCtrlD, want: keyboard.KeyCtrlD},
+		{name: "Ctrl+L", key: core.KeyCtrlL, want: keyboard.KeyCtrlL},
+		{name: "Ctrl+R", key: core.KeyCtrlR, want: keyboard.KeyCtrlR},
+		{name: "Ctrl+S", key: core.KeyCtrlS, want: keyboard.KeyCtrlS},
+		{name: "Ctrl+U", key: core.KeyCtrlU, want: keyboard.KeyCtrlU},
+		{name: "Enter", key: core.KeyEnter, want: keyboard.KeyEnter},
+		{name: "Space", key: core.KeySpace, want: keyboard.KeySpace},
+		{name: "Tab", key: core.KeyTab, want: keyboard.KeyTab},
+		{name: "Backspace", key: core.KeyBackspace, want: keyboard.KeyBackspace},
+		{name: "Backspace on macOS", key: core.MacBackspace2, want: keyboard.KeyBackspace2},
+		{name: "Alt+Backspace", key: core.KeyAltBackspace, want: keyboard.KeyCtrlW},
+		{name: "Delete", key: core.KeyDelete, want: keyboard.KeyDelete},
+		{name: "Home", key: core.KeyHome, want: keyboard.KeyHome},
+		{name: "End", key: core.KeyEnd, want: keyboard.KeyEnd},
+		{name: "Left", key: core.KeyArrowLeft, want: keyboard.KeyArrowLeft},
+		{name: "Right", key: core.KeyArrowRight, want: keyboard.KeyArrowRight},
+		{name: "Up", key: core.KeyArrowUp, want: keyboard.KeyArrowUp},
+		{name: "Down", key: core.KeyArrowDown, want: keyboard.KeyArrowDown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, core.Key(tt.want), tt.key)
 		})
 	}
 }
