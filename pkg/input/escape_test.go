@@ -3,6 +3,7 @@ package input
 import (
 	"testing"
 
+	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/stretchr/testify/assert"
 )
@@ -49,7 +50,17 @@ func TestSequenceJoiner(t *testing.T) {
 			in:   []core.KeyEvent{alt('['), char('5'), char('a')},
 			want: []core.KeyEvent{alt('['), char('5'), char('a')},
 		},
-		{name: "unknown key in parts", in: []core.KeyEvent{alt('O'), char('P')}, want: []core.KeyEvent{alt('O')}},
+		{
+			name: "capital letter after an unknown key",
+			in:   []core.KeyEvent{alt('['), char('X')},
+			want: []core.KeyEvent{alt('['), char('X')},
+		},
+		{name: "F1", in: []core.KeyEvent{alt('O'), char('P')}, want: []core.KeyEvent{key(core.Key(keyboard.KeyF1))}},
+		{
+			name: "Page Up",
+			in:   []core.KeyEvent{alt('['), char('5'), char('~')},
+			want: []core.KeyEvent{key(core.Key(keyboard.KeyPgup))},
+		},
 		{name: "digit that the library dropped", in: []core.KeyEvent{alt('['), char('~')}, want: []core.KeyEvent{alt('[')}},
 		{name: "key after Esc", in: []core.KeyEvent{esc, key(core.KeyCtrlC)}, want: []core.KeyEvent{esc, key(core.KeyCtrlC)}},
 		{name: "Esc twice", in: []core.KeyEvent{esc, esc}, want: []core.KeyEvent{esc}, wantHeld: []core.KeyEvent{esc}},

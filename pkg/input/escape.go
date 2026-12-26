@@ -3,6 +3,7 @@ package input
 import (
 	"strings"
 
+	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
 )
 
@@ -24,6 +25,23 @@ var sequenceKeys = map[string]core.Key{
 	"[H": core.KeyHome, "OH": core.KeyHome, "[1~": core.KeyHome, "[7~": core.KeyHome,
 	"[F": core.KeyEnd, "OF": core.KeyEnd, "[4~": core.KeyEnd, "[8~": core.KeyEnd,
 	"[3~": core.KeyDelete,
+
+	// wsget has no use for the keys below, but they must not count as Esc.
+	"[2~": core.Key(keyboard.KeyInsert),
+	"[5~": core.Key(keyboard.KeyPgup),
+	"[6~": core.Key(keyboard.KeyPgdn),
+	"OP":  core.Key(keyboard.KeyF1), "[11~": core.Key(keyboard.KeyF1),
+	"OQ": core.Key(keyboard.KeyF2), "[12~": core.Key(keyboard.KeyF2),
+	"OR": core.Key(keyboard.KeyF3), "[13~": core.Key(keyboard.KeyF3),
+	"OS": core.Key(keyboard.KeyF4), "[14~": core.Key(keyboard.KeyF4),
+	"[15~": core.Key(keyboard.KeyF5),
+	"[17~": core.Key(keyboard.KeyF6),
+	"[18~": core.Key(keyboard.KeyF7),
+	"[19~": core.Key(keyboard.KeyF8),
+	"[20~": core.Key(keyboard.KeyF9),
+	"[21~": core.Key(keyboard.KeyF10),
+	"[23~": core.Key(keyboard.KeyF11),
+	"[24~": core.Key(keyboard.KeyF12),
 }
 
 // sequenceJoiner puts together the special keys that the keyboard library read in parts.
@@ -110,7 +128,12 @@ func continuesSequence(sequence []rune) bool {
 		return isPartial(sequence) || strings.ContainsRune(altKeys, last)
 	}
 
-	return isPartial(sequence) || last == '~' || last >= 'A' && last <= 'Z'
+	if _, ok := sequenceKeys[string(sequence)]; ok || isPartial(sequence) || last == '~' {
+		return true
+	}
+
+	// A letter ends an unknown key only after parameters. Without them, it is more likely to be typed.
+	return len(sequence) > 2 && last >= 'A' && last <= 'Z'
 }
 
 // isPartial tells whether sequence, the characters after Esc, needs more of them to be a key.
