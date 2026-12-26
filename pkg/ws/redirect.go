@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 // maxRedirects is the number of requests after which a handshake that is redirected again stops.
@@ -71,7 +73,7 @@ func leaveReason(from, to *url.URL) string {
 	isDefaultUpgrade := !wasSecure && isSecure && fromPort == "80" && toPort == "443"
 
 	switch {
-	case !strings.EqualFold(from.Hostname(), to.Hostname()):
+	case hostOf(from) != hostOf(to):
 		return "to another host"
 	case wasSecure && !isSecure:
 		return "from wss to ws"
@@ -80,6 +82,19 @@ func leaveReason(from, to *url.URL) string {
 	default:
 		return ""
 	}
+}
+
+// hostOf returns the host name of u in the form the HTTP client connects to: in lower case, and an internationalized
+// name in ASCII. A server redirects to that form even if the user typed the name with other letters.
+func hostOf(u *url.URL) string {
+	host := u.Hostname()
+
+	// Not every host is a domain name: an address, for example, is compared as it is.
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+
+	return strings.ToLower(host)
 }
 
 // portOf returns the port of u, an http or https URL, or the default one of its scheme if it has none.
