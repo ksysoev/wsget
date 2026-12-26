@@ -1028,6 +1028,16 @@ func TestSessionError(t *testing.T) {
 	assert.NotErrorIs(t, errUnfinished, ws.ErrNormalClosure, "unfinished commands are a failure, not a notice")
 }
 
+func TestConnectionError(t *testing.T) {
+	cause := fmt.Errorf("websocket connection failed: %w", ws.ErrNormalClosure)
+	err := connectionError{err: cause}
+
+	assert.EqualError(t, err, cause.Error())
+	assert.ErrorIs(t, err, core.ErrConnectionEnded)
+	assert.ErrorIs(t, err, ws.ErrNormalClosure)
+	assert.NotErrorIs(t, err, core.ErrInterrupted)
+}
+
 func TestRunConnectCmd_ServerClosesNormally(t *testing.T) {
 	server := httptest.NewServer(createPushWSHandler("only message"))
 	defer server.Close()
