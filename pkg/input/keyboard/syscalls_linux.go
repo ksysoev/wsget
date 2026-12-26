@@ -5,6 +5,6 @@ import (
 )
 
 const (
-	ioctl_GETATTR = unix.TCGETS
-	ioctl_SETATTR = unix.TCSETS
+	ioctlGetAttr = unix.TCGETS
+	ioctlSetAttr = unix.TCSETS
 )

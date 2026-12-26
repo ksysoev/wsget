@@ -295,6 +295,12 @@ func TestCLI_Run_KeyboardEvents(t *testing.T) {
 			shouldCreate: true,
 		},
 		{
+			name:         "Alt with a character is ignored",
+			keyEvent:     KeyEvent{Key: KeyEsc, Rune: 'b'},
+			expectedCmd:  "",
+			shouldCreate: false,
+		},
+		{
 			name:         "Colon triggers editcmd command",
 			keyEvent:     KeyEvent{Rune: ':'},
 			expectedCmd:  "editcmd",

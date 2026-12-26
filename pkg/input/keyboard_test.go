@@ -6,10 +6,9 @@ import (
 	"os"
 	"testing"
 	"testing/synctest"
-	"time"
 
-	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
+	"github.com/ksysoev/wsget/pkg/input/keyboard"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -62,7 +61,7 @@ func TestCloseKeyboard(t *testing.T) {
 
 			calls := 0
 
-			// Like the library, it returns no error when it closes nothing.
+			// Like the keyboard package, it returns no error when it closes nothing.
 			closeKeyboard(func() error {
 				calls++
 				if calls == tt.closesOn {
@@ -105,48 +104,7 @@ func TestKeyboard_Run_ReadingFails(t *testing.T) {
 	assert.ErrorIs(t, kb.Run(t.Context()), errRead)
 }
 
-func TestKeyboard_Run_JoinsPartsOfKey(t *testing.T) {
-	const tick = time.Millisecond
-
-	tests := []struct {
-		name string
-		want []core.KeyEvent
-		gap  time.Duration
-	}{
-		{name: "the rest arrives in time", gap: sequenceGap - tick, want: []core.KeyEvent{{Key: core.KeyArrowDown}}},
-		{name: "the rest is late", gap: sequenceGap + tick, want: []core.KeyEvent{{Key: core.KeyEsc, Rune: 'O'}, {Rune: 'B'}}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				events := make(chan keyboard.KeyEvent, KeyboardBufferSize)
-				handler := &mockKeyHandler{}
-				kb := NewKeyboard(handler)
-				kb.events = events
-
-				ctx, cancel := context.WithCancel(t.Context())
-				done := make(chan error)
-
-				go func() { done <- kb.Run(ctx) }()
-
-				events <- keyboard.KeyEvent{Key: keyboard.KeyEsc, Rune: 'O'}
-
-				time.Sleep(tt.gap)
-
-				events <- keyboard.KeyEvent{Rune: 'B'}
-
-				synctest.Wait()
-				cancel()
-
-				assert.NoError(t, <-done)
-				assert.Equal(t, tt.want, handler.events)
-			})
-		})
-	}
-}
-
-func TestKeyboard_Run_PassesLoneEsc(t *testing.T) {
+func TestKeyboard_Run_PassesKeys(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		events := make(chan keyboard.KeyEvent, KeyboardBufferSize)
 		handler := &mockKeyHandler{}
@@ -158,14 +116,19 @@ func TestKeyboard_Run_PassesLoneEsc(t *testing.T) {
 
 		go func() { done <- kb.Run(ctx) }()
 
+		events <- keyboard.KeyEvent{Key: keyboard.KeyEsc, Rune: 'b'}
+
+		events <- keyboard.KeyEvent{Key: keyboard.KeyCtrlSpace}
+
+		events <- keyboard.KeyEvent{Rune: 'a'}
+
 		events <- keyboard.KeyEvent{Key: keyboard.KeyEsc}
 
-		time.Sleep(sequenceGap)
 		synctest.Wait()
 		cancel()
 
 		assert.NoError(t, <-done)
-		assert.Equal(t, []core.KeyEvent{{Key: core.KeyEsc}}, handler.events)
+		assert.Equal(t, []core.KeyEvent{{Key: core.KeyEsc, Rune: 'b'}, {Rune: 'a'}, {Key: core.KeyEsc}}, handler.events)
 	})
 }
 
@@ -213,7 +176,7 @@ func TestOpenKeyboard(t *testing.T) {
 	}
 }
 
-// TestKeyCodes checks the keys of the core package against the library: Run passes its codes on as they are.
+// TestKeyCodes checks the keys of the core package against the keyboard package: Run passes its codes on as they are.
 func TestKeyCodes(t *testing.T) {
 	tests := []struct {
 		name string

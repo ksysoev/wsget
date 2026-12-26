@@ -7,6 +7,12 @@ type KeyEvent struct {
 	Rune rune
 }
 
+// IsAlt reports whether the event is a character pressed together with Alt, which has KeyEsc as its key.
+// Esc alone has no character.
+func (e KeyEvent) IsAlt() bool {
+	return e.Key == KeyEsc && e.Rune != 0
+}
+
 const (
 	KeyEsc          Key = 27
 	KeyCtrlB        Key = 2

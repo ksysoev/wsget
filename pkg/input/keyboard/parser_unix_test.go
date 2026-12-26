@@ -1,0 +1,304 @@
+//go:build !windows
+
+package keyboard
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func char(r rune) KeyEvent { return KeyEvent{Rune: r} }
+
+func press(key Key) KeyEvent { return KeyEvent{Key: key} }
+
+func alt(r rune) KeyEvent { return KeyEvent{Key: KeyEsc, Rune: r} }
+
+// repeat returns event count times.
+func repeat(event KeyEvent, count int) []KeyEvent {
+	events := make([]KeyEvent, count)
+	for i := range events {
+		events[i] = event
+	}
+
+	return events
+}
+
+// parseParts gives parts to a new parser one after another, and then lets the time for the rest run out.
+func parseParts(terminalKeys []string, parts ...string) []KeyEvent {
+	p := newParser(terminalKeys)
+
+	var events []KeyEvent
+	for _, part := range parts {
+		events = append(events, p.feed([]byte(part))...)
+	}
+
+	return append(events, p.flush()...)
+}
+
+// TestParser checks what a terminal sends at once, and the same bytes cut in two at every place and one by one.
+func TestParser(t *testing.T) {
+	esc := press(KeyEsc)
+
+	tests := []struct {
+		name string
+		in   string
+		want []KeyEvent
+	}{
+		{name: "nothing"},
+		{name: "characters", in: "aя世😀", want: []KeyEvent{char('a'), char('я'), char('世'), char('😀')}},
+		{name: "control keys", in: "\r\x03\x7f \t", want: []KeyEvent{
+			press(KeyEnter), press(KeyCtrlC), press(KeyBackspace2), press(KeySpace), press(KeyTab),
+		}},
+		{name: "invalid bytes", in: "a\xffb\xe4c", want: []KeyEvent{char('a'), char('b'), char('c')}},
+		{name: "replacement character", in: "\uFFFDa", want: []KeyEvent{char('\uFFFD'), char('a')}},
+
+		{name: "Esc", in: "\x1b", want: []KeyEvent{esc}},
+		{name: "Esc after a character", in: "a\x1b", want: []KeyEvent{char('a'), esc}},
+		{name: "Esc twice", in: "\x1b\x1b", want: []KeyEvent{esc, esc}},
+		{name: "Esc and Alt+B", in: "\x1b\x1bb", want: []KeyEvent{esc, alt('b')}},
+		{name: "Esc and Ctrl+C", in: "\x1b\x03", want: []KeyEvent{esc, press(KeyCtrlC)}},
+
+		{name: "Alt shortcuts", in: "\x1bb\x1bd\x1bf", want: []KeyEvent{alt('b'), alt('d'), alt('f')}},
+		{name: "character after Alt+B", in: "\x1bb\x1bb\x1bb\x1bbX", want: append(repeat(alt('b'), 4), char('X'))},
+		{name: "Enter after Alt+B", in: "\x1bb\r", want: []KeyEvent{alt('b'), press(KeyEnter)}},
+		{name: "Ctrl+C after Alt+B", in: "\x1bb\x03", want: []KeyEvent{alt('b'), press(KeyCtrlC)}},
+		{name: "arrow after Alt+B", in: "\x1bb\x1b[A", want: []KeyEvent{alt('b'), press(KeyArrowUp)}},
+		{name: "long burst of Alt+B", in: strings.Repeat("\x1bb", 100), want: repeat(alt('b'), 100)},
+
+		{name: "Alt with another character", in: "\x1bxa", want: []KeyEvent{char('a')}},
+		{name: "Alt with a character of two bytes", in: "\x1bяa", want: []KeyEvent{char('a')}},
+		{name: "Alt+Enter", in: "\x1b\ra", want: []KeyEvent{char('a')}},
+		{name: "Alt+Backspace", in: "\x1b\x7fa", want: []KeyEvent{char('a')}},
+		{name: "Alt+[", in: "\x1b["},
+		{name: "Alt+O", in: "\x1bO"},
+		{name: "Enter after Alt+[", in: "\x1b[\r", want: []KeyEvent{press(KeyEnter)}},
+		{name: "Ctrl+C after Alt+O", in: "\x1bO\x03", want: []KeyEvent{press(KeyCtrlC)}},
+		{name: "Up after Alt+[", in: "\x1b[\x1b[A", want: []KeyEvent{press(KeyArrowUp)}},
+		{name: "digits after Alt+[", in: "\x1b[12\r", want: []KeyEvent{char('1'), char('2'), press(KeyEnter)}},
+		{name: "space after Alt+[", in: "\x1b[ a", want: []KeyEvent{press(KeySpace), char('a')}},
+
+		{name: "Shift+Tab", in: "\x1b[Z"},
+		{name: "arrow letter after Shift+Tab", in: "\x1b[ZA", want: []KeyEvent{char('A')}},
+		{name: "Home letter after Shift+Tab", in: "\x1b[ZH", want: []KeyEvent{char('H')}},
+		{name: "Enter after Shift+Tab", in: "\x1b[Z\r", want: []KeyEvent{press(KeyEnter)}},
+		{name: "Shift+Tab twice", in: "\x1b[Z\x1b[Za", want: []KeyEvent{char('a')}},
+		{name: "Ctrl+Left", in: "\x1b[1;5Da", want: []KeyEvent{char('a')}},
+		{name: "Ctrl+Delete", in: "\x1b[3;5~a", want: []KeyEvent{char('a')}},
+		{name: "Shift+Delete in rxvt", in: "\x1b[3$a", want: []KeyEvent{char('a')}},
+		{name: "Ctrl+Up in rxvt", in: "\x1bOaa", want: []KeyEvent{char('a')}},
+		{name: "F13", in: "\x1b[25~a", want: []KeyEvent{char('a')}},
+		{name: "Alt+Up as Esc and Up", in: "\x1b\x1b[Aa", want: []KeyEvent{char('a')}},
+		{name: "Alt+Delete as Esc and Delete", in: "\x1b\x1b[3~a", want: []KeyEvent{char('a')}},
+		{name: "F1 in the Linux console", in: "\x1b[[Aa", want: []KeyEvent{char('a')}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, parseParts(xtermKeys, tt.in), "at once")
+			assert.Equal(t, tt.want, parseParts(xtermKeys, strings.Split(tt.in, "")...), "by character")
+
+			for i := range len(tt.in) + 1 {
+				assert.Equal(t, tt.want, parseParts(xtermKeys, tt.in[:i], tt.in[i:]), "cut after byte %d", i)
+			}
+		})
+	}
+}
+
+// TestParser_KnownKeys checks every key of every terminal, cut after every byte, alone and between other keys.
+func TestParser_KnownKeys(t *testing.T) {
+	for _, term := range terms {
+		t.Run(term.name, func(t *testing.T) {
+			known := newParser(term.keys).keys
+
+			for i, sequence := range term.keys {
+				assert.Equal(t, KeyF1-Key(i), known[sequence], "%q", sequence)
+			}
+
+			for sequence, key := range known {
+				for i := range len(sequence) + 1 {
+					got := parseParts(term.keys, sequence[:i], sequence[i:])
+					assert.Equal(t, []KeyEvent{press(key)}, got, "%q cut after byte %d", sequence, i)
+
+					got = parseParts(term.keys, "\x1bb"+sequence[:i], sequence[i:]+"A")
+					assert.Equal(t, []KeyEvent{alt('b'), press(key), char('A')}, got, "%q cut after byte %d", sequence, i)
+				}
+			}
+		})
+	}
+}
+
+func TestParser_CommonKeys(t *testing.T) {
+	tests := []struct {
+		in   string
+		want Key
+	}{
+		{in: "\x1b[1~", want: KeyHome},
+		{in: "\x1b[4~", want: KeyEnd},
+		{in: "\x1bOA", want: KeyArrowUp},
+		{in: "\x1b[11~", want: KeyF1},
+	}
+
+	for _, tt := range tests {
+		assert.Equal(t, []KeyEvent{press(tt.want)}, parseParts(xtermKeys, tt.in), "%q", tt.in)
+	}
+}
+
+func TestParser_UnusualTerminalKeys(t *testing.T) {
+	// The index of a sequence is its key: F1, F2 and so on.
+	keys := []string{"", "\x1b", "\xffjunk", "\x1bA", "\x1bA\r", "\x1b[A", "\x1b[A"}
+
+	tests := []struct {
+		name string
+		in   string
+		want []KeyEvent
+	}{
+		{name: "Esc is not a sequence", in: "\x1b", want: []KeyEvent{press(KeyEsc)}},
+		{name: "start of a longer key", in: "\x1bA", want: []KeyEvent{press(KeyF4)}},
+		{name: "start of a longer key and a character", in: "\x1bAa", want: []KeyEvent{press(KeyF4), char('a')}},
+		{name: "longer key", in: "\x1bA\r", want: []KeyEvent{press(KeyF5)}},
+		{name: "first of two equal keys, not the common one", in: "\x1b[A", want: []KeyEvent{press(KeyF6)}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i := range len(tt.in) + 1 {
+				assert.Equal(t, tt.want, parseParts(keys, tt.in[:i], tt.in[i:]), "cut after byte %d", i)
+			}
+		})
+	}
+}
+
+func TestParser_Pending(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{in: ""},
+		{in: "a"},
+		{in: "\x1bb"},
+		{in: "\x1b[A"},
+		{in: "\x1b", want: true},
+		{in: "a\x1b", want: true},
+		{in: "\x1b[", want: true},
+		{in: "\x1bO", want: true},
+		{in: "\x1b[2", want: true},
+		{in: "\x1b\x1b", want: true},
+		// The next byte tells whether a character is complete, so there is nothing to wait for.
+		{in: "\xd1"},
+	}
+
+	for _, tt := range tests {
+		p := newParser(xtermKeys)
+		p.feed([]byte(tt.in))
+
+		assert.Equal(t, tt.want, p.pending(), "%q", tt.in)
+	}
+}
+
+func TestProduceEvents(t *testing.T) {
+	const tick = time.Millisecond
+
+	errRead := errors.New("read failed")
+
+	type read struct {
+		err error
+		// data is what arrives at once, and after is the time since the read before.
+		data  string
+		after time.Duration
+	}
+
+	tests := []struct {
+		name  string
+		reads []read
+		want  []KeyEvent
+		// wait is the time after the last read. The keys that come later are not in want.
+		wait time.Duration
+	}{
+		{name: "keys in one read", reads: []read{{data: "\x1bb\x1bbX"}}, want: []KeyEvent{alt('b'), alt('b'), char('X')}},
+		{
+			name:  "the rest arrives in time",
+			reads: []read{{data: "\x1b[3"}, {data: "~", after: sequenceGap - tick}},
+			want:  []KeyEvent{press(KeyDelete)},
+		},
+		{
+			name:  "every part has its own time",
+			reads: []read{{data: "\x1b"}, {data: "[", after: sequenceGap - tick}, {data: "A", after: sequenceGap - tick}},
+			want:  []KeyEvent{press(KeyArrowUp)},
+		},
+		{
+			name:  "the rest is late",
+			reads: []read{{data: "\x1b"}, {data: "b", after: sequenceGap + tick}},
+			want:  []KeyEvent{press(KeyEsc), char('b')},
+		},
+		{name: "Esc is not reported at once", reads: []read{{data: "\x1b"}}, wait: sequenceGap - tick},
+		{name: "Esc is reported after the gap", reads: []read{{data: "\x1b"}}, wait: sequenceGap, want: []KeyEvent{press(KeyEsc)}},
+		{name: "reading fails", reads: []read{{err: errRead}, {data: "a"}}, want: []KeyEvent{{Err: errRead}, char('a')}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input, quit := make(chan inputEvent), make(chan bool)
+				output := make(chan KeyEvent, 10)
+
+				go produceEvents(newParser(xtermKeys), input, quit, output)
+
+				for _, r := range tt.reads {
+					time.Sleep(r.after)
+
+					input <- inputEvent{data: []byte(r.data), err: r.err}
+				}
+
+				time.Sleep(tt.wait)
+				synctest.Wait()
+
+				quit <- true
+
+				close(output)
+
+				var got []KeyEvent
+				for event := range output {
+					got = append(got, event)
+				}
+
+				assert.Equal(t, tt.want, got)
+			})
+		})
+	}
+}
+
+func TestLateEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input := make(chan inputEvent)
+		p := newParser(xtermKeys)
+
+		p.feed([]byte("\x1b"))
+
+		go func() { input <- inputEvent{data: []byte("[A")} }()
+
+		synctest.Wait()
+		assert.Equal(t, []KeyEvent{press(KeyArrowUp)}, lateEvents(p, input), "the rest has arrived")
+
+		p.feed([]byte("\x1b"))
+		assert.Equal(t, []KeyEvent{press(KeyEsc)}, lateEvents(p, input), "nothing has arrived")
+	})
+}
+
+func TestProduceEvents_QuitsWhileNobodyTakesKeys(t *testing.T) {
+	synctest.Test(t, func(_ *testing.T) {
+		input, quit := make(chan inputEvent), make(chan bool)
+
+		go produceEvents(newParser(xtermKeys), input, quit, make(chan KeyEvent))
+
+		input <- inputEvent{data: []byte("abc")}
+
+		synctest.Wait()
+
+		quit <- true
+	})
+}

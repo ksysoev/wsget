@@ -15,8 +15,9 @@ func TestHomeEnd_MoveInRequestEditor(t *testing.T) {
 		home string
 		end  string
 	}{
-		{name: "xterm", term: "TERM=xterm-256color", home: "\x1b[H", end: "\x1b[F"},
-		{name: "screen", term: screenTerm, home: "\x1b[1~", end: "\x1b[4~"},
+		{name: "xterm", term: xtermTerm, home: "\x1b[H", end: "\x1b[F"},
+		{name: "xterm in tmux", term: xtermTerm, home: keyTmuxHome, end: keyTmuxEnd},
+		{name: "screen", term: screenTerm, home: keyTmuxHome, end: keyTmuxEnd},
 	}
 
 	for _, tt := range tests {

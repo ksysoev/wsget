@@ -1,5 +1,4 @@
 //go:build !windows && !linux
-// +build !windows,!linux
 
 package keyboard
 
@@ -8,6 +7,6 @@ import (
 )
 
 const (
-	ioctl_GETATTR = unix.TIOCGETA
-	ioctl_SETATTR = unix.TIOCSETA
+	ioctlGetAttr = unix.TIOCGETA
+	ioctlSetAttr = unix.TIOCSETA
 )

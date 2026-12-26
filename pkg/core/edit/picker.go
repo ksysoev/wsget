@@ -92,8 +92,14 @@ type pickerState struct {
 // Returns the selected result, whether picking is done, and any error.
 func (fp *FuzzyPicker) handlePickerKey(e core.KeyEvent, state *pickerState) (result string, done bool, err error) {
 	switch e.Key {
-	case core.KeyCtrlC, core.KeyCtrlD, core.KeyEsc:
+	case core.KeyCtrlC, core.KeyCtrlD:
 		return "", true, core.ErrInterrupted
+
+	case core.KeyEsc:
+		// The Alt shortcuts of the editors have no use here.
+		if !e.IsAlt() {
+			return "", true, core.ErrInterrupted
+		}
 
 	case core.KeyEnter:
 		return fp.handleEnter(state)

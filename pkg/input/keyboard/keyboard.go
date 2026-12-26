@@ -1,216 +1,201 @@
-//go:build !windows
-// +build !windows
-
+// Package keyboard reads single keys from the terminal.
+//
+// It is a copy of github.com/eiannone/keyboard at commit 0d226195f203, whose license is in the LICENSE file next to
+// this one. The part that finds the keys in what the terminal sends is new, see parser. What wsget does not use is left
+// out, and names are changed to the style of this repository.
 package keyboard
 
 import (
 	"errors"
-	"os"
-	"os/signal"
-	"runtime"
-	"strings"
-	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
+	"time"
 )
 
 type (
-	input_event struct {
-		data []byte
-		err  error
+	// Key is the code of a key that is not a character.
+	Key uint16
+
+	// KeyEvent is a pressed key, or an error if reading failed.
+	KeyEvent struct {
+		Err  error // Error in case if input failed
+		Rune rune  // A unicode character
+		Key  Key   // One of Key* constants. With a Rune, it is KeyEsc for Alt and that character, and 0 otherwise.
 	}
+)
+
+// Key constants, see KeyEvent.
+const (
+	KeyF1 Key = 0xFFFF - iota
+	KeyF2
+	KeyF3
+	KeyF4
+	KeyF5
+	KeyF6
+	KeyF7
+	KeyF8
+	KeyF9
+	KeyF10
+	KeyF11
+	KeyF12
+	KeyInsert
+	KeyDelete
+	KeyHome
+	KeyEnd
+	KeyPgup
+	KeyPgdn
+	KeyArrowUp
+	KeyArrowDown
+	KeyArrowLeft
+	KeyArrowRight
+	keyMin // see terminfo
+)
+
+const (
+	KeyCtrlTilde      Key = 0x00
+	KeyCtrl2          Key = 0x00
+	KeyCtrlSpace      Key = 0x00
+	KeyCtrlA          Key = 0x01
+	KeyCtrlB          Key = 0x02
+	KeyCtrlC          Key = 0x03
+	KeyCtrlD          Key = 0x04
+	KeyCtrlE          Key = 0x05
+	KeyCtrlF          Key = 0x06
+	KeyCtrlG          Key = 0x07
+	KeyBackspace      Key = 0x08
+	KeyCtrlH          Key = 0x08
+	KeyTab            Key = 0x09
+	KeyCtrlI          Key = 0x09
+	KeyCtrlJ          Key = 0x0A
+	KeyCtrlK          Key = 0x0B
+	KeyCtrlL          Key = 0x0C
+	KeyEnter          Key = 0x0D
+	KeyCtrlM          Key = 0x0D
+	KeyCtrlN          Key = 0x0E
+	KeyCtrlO          Key = 0x0F
+	KeyCtrlP          Key = 0x10
+	KeyCtrlQ          Key = 0x11
+	KeyCtrlR          Key = 0x12
+	KeyCtrlS          Key = 0x13
+	KeyCtrlT          Key = 0x14
+	KeyCtrlU          Key = 0x15
+	KeyCtrlV          Key = 0x16
+	KeyCtrlW          Key = 0x17
+	KeyCtrlX          Key = 0x18
+	KeyCtrlY          Key = 0x19
+	KeyCtrlZ          Key = 0x1A
+	KeyEsc            Key = 0x1B
+	KeyCtrlLsqBracket Key = 0x1B
+	KeyCtrl3          Key = 0x1B
+	KeyCtrl4          Key = 0x1C
+	KeyCtrlBackslash  Key = 0x1C
+	KeyCtrl5          Key = 0x1D
+	KeyCtrlRsqBracket Key = 0x1D
+	KeyCtrl6          Key = 0x1E
+	KeyCtrl7          Key = 0x1F
+	KeyCtrlSlash      Key = 0x1F
+	KeyCtrlUnderscore Key = 0x1F
+	KeySpace          Key = 0x20
+	KeyBackspace2     Key = 0x7F
+	KeyCtrl8          Key = 0x7F
 )
 
 var (
-	out *os.File
-	in  int
+	inputComm chan KeyEvent
 
-	// term specific keys
-	keys []string
-
-	// termbox inner state
-	orig_tios unix.Termios
-
-	sigio       = make(chan os.Signal, 1)
-	quitEvProd  = make(chan bool)
-	quitConsole = make(chan bool)
-	inbuf       = make([]byte, 0, 128)
-	input_buf   = make(chan input_event)
+	ping        = make(chan bool)
+	doneClosing = make(chan bool, 1)
+	busy        = make(chan bool)
 )
 
-func parse_escape_sequence(buf []byte) (size int, event KeyEvent) {
-	bufstr := string(buf)
-	for i, key := range keys {
-		if strings.HasPrefix(bufstr, key) {
-			event.Rune = 0
-			event.Key = Key(0xFFFF - i)
-			size = len(key)
-			return
-		}
-	}
-
-	// Might be an Alt combo in format of ESC+letter
-	if buf[0] == '\033' {
-		event.Key = KeyEsc
-		event.Rune, size = utf8.DecodeRune(buf[1:])
-		size = len(buf)
-		return
-	}
-	return 0, event
-}
-
-func extract_event(inbuf []byte) (int, KeyEvent) {
-	if len(inbuf) == 0 {
-		return 0, KeyEvent{}
-	}
-
-	if inbuf[0] == '\033' {
-		if len(inbuf) == 1 {
-			return 1, KeyEvent{Key: KeyEsc}
-		}
-		// possible escape sequence
-		if size, event := parse_escape_sequence(inbuf); size != 0 {
-			return size, event
-		} else {
-			// it's not a recognized escape sequence, return error
-			i := 1 // check for multiple sequences in the buffer
-			for ; i < len(inbuf) && inbuf[i] != '\033'; i++ {
-			}
-			return i, KeyEvent{Key: KeyEsc, Err: errors.New("Unrecognized escape sequence")}
-		}
-	}
-
-	// if we're here, this is not an escape sequence and not an alt sequence
-	// so, it's a FUNCTIONAL KEY or a UNICODE character
-
-	// first of all check if it's a functional key
-	if Key(inbuf[0]) <= KeySpace || Key(inbuf[0]) == KeyBackspace2 {
-		return 1, KeyEvent{Key: Key(inbuf[0])}
-	}
-
-	// the only possible option is utf8 rune
-	if r, n := utf8.DecodeRune(inbuf); r != utf8.RuneError {
-		return n, KeyEvent{Rune: r}
-	}
-
-	return 0, KeyEvent{}
-}
-
-// Wait for an event and return it. This is a blocking function call.
-func inputEventsProducer() {
-	for {
-		select {
-		case <-quitEvProd:
-			return
-		case ev := <-input_buf:
-			if ev.err != nil {
-				select {
-				case <-quitEvProd:
-					return
-				case inputComm <- KeyEvent{Err: ev.err}:
-				}
-				break
-			}
-			inbuf = append(inbuf, ev.data...)
-			for {
-				size, event := extract_event(inbuf)
-				if size > 0 {
-					select {
-					case <-quitEvProd:
-						return
-					case inputComm <- event:
-					}
-					copy(inbuf, inbuf[size:])
-					inbuf = inbuf[:len(inbuf)-size]
-				}
-				if size == 0 || len(inbuf) == 0 {
-					break
-				}
-			}
-		}
+// IsStarted reports whether the keyboard is open. It returns false if the answer takes longer than timeout.
+func IsStarted(timeout time.Duration) bool {
+	select {
+	case ping <- true:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
-func initConsole() (err error) {
-	out, err = os.OpenFile("/dev/tty", unix.O_WRONLY, 0)
-	if err != nil {
-		return
-	}
-	in, err = unix.Open("/dev/tty", unix.O_RDONLY, 0)
-	if err != nil {
-		return
-	}
+// GetKeys opens the keyboard and returns the channel with the pressed keys, which buffers up to bufferSize of them.
+// It returns an error if there is no terminal, or if its keys are not known. Call Close to restore the terminal.
+func GetKeys(bufferSize int) (<-chan KeyEvent, error) {
+	if IsStarted(time.Millisecond * 1) {
+		if cap(inputComm) == bufferSize {
+			return inputComm, nil
+		}
 
-	err = setup_term()
-	if err != nil {
-		return errors.New("Error while reading terminfo data:" + err.Error())
+		return nil, errors.New("channel already started with a different capacity")
 	}
 
-	signal.Notify(sigio, unix.SIGIO)
-
-	if _, err = unix.FcntlInt(uintptr(in), unix.F_SETFL, unix.O_ASYNC|unix.O_NONBLOCK); err != nil {
-		return
+	select {
+	case busy <- true:
+		return nil, errors.New("cannot open keyboard because program is busy")
+	default:
 	}
-	_, err = unix.FcntlInt(uintptr(in), unix.F_SETOWN, unix.Getpid())
-	if runtime.GOOS != "darwin" && err != nil {
-		return
-	}
-
-	if err = unix.IoctlSetTermios(int(out.Fd()), ioctl_GETATTR, &orig_tios); err != nil {
-		return
-	}
-
-	tios := orig_tios
-	tios.Iflag &^= unix.IGNBRK | unix.BRKINT | unix.PARMRK |
-		unix.ISTRIP | unix.INLCR | unix.IGNCR |
-		unix.ICRNL | unix.IXON
-	tios.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON |
-		unix.ISIG | unix.IEXTEN
-	tios.Cflag &^= unix.CSIZE | unix.PARENB
-	tios.Cflag |= unix.CS8
-	tios.Cc[unix.VMIN] = 1
-	tios.Cc[unix.VTIME] = 0
-
-	if err = unix.IoctlSetTermios(int(out.Fd()), ioctl_SETATTR, &tios); err != nil {
-		return
-	}
-
+	// Signal busy operation
 	go func() {
-		buf := make([]byte, 128)
-		for {
-			select {
-			case <-quitConsole:
-				return
-			case <-sigio:
-				for {
-					bytesRead, err := unix.Read(in, buf)
-					if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
-						break
-					}
-					if err != nil {
-						bytesRead = 0
-					}
-					data := make([]byte, bytesRead)
-					copy(data, buf)
-					select {
-					case <-quitConsole:
-						return
-					case input_buf <- input_event{data, err}:
-						continue
-					}
-				}
-			}
+		for <-busy { //nolint:revive // only waits: close the routine when busy is false
 		}
 	}()
 
-	go inputEventsProducer()
-	return
+	inputComm = make(chan KeyEvent, bufferSize)
+
+	err := initConsole()
+	if err != nil {
+		close(inputComm)
+
+		busy <- false
+
+		return nil, err
+	}
+
+	// Signal ping subroutine started
+	go func() {
+		defer func() {
+			releaseConsole()
+			close(inputComm)
+
+			doneClosing <- true
+		}()
+
+		for <-ping { //nolint:revive // only waits: close the routine when ping is false
+		}
+	}()
+
+	busy <- false
+	// Wait for ping subroutine to start
+	ping <- true
+
+	return inputComm, nil
 }
 
-func releaseConsole() {
-	quitConsole <- true
-	quitEvProd <- true
-	unix.IoctlSetTermios(int(out.Fd()), ioctl_SETATTR, &orig_tios)
-	out.Close()
-	unix.Close(in)
+// Close stops reading the keyboard and restores the terminal.
+// Should be called after successful initialization when functionality isn't required anymore.
+func Close() error {
+	// Checks if already closing
+	select {
+	case busy <- true:
+		return errors.New("cannot close keyboard because program is busy")
+	default:
+	}
+	// Checks if already closed
+	if !IsStarted(time.Millisecond * 1) {
+		return nil
+	}
+
+	// Signal busy operation
+	go func() {
+		for <-busy { //nolint:revive // only waits: close the routine when busy is false
+		}
+	}()
+
+	// Stop responding to ping and closes initial subroutine
+	ping <- false
+
+	// Wait for closing finished
+	<-doneClosing
+
+	busy <- false
+
+	return nil
 }

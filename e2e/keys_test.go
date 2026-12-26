@@ -1,0 +1,117 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// xtermTerm is a terminal that wsget has built-in keys for. They have no "ESC [ 1 ~", which tmux sends for Home.
+const xtermTerm = "TERM=xterm-256color"
+
+// The bytes a terminal sends for more special keys.
+const (
+	keyAltB     = "\x1bb"
+	keyShiftTab = "\x1b[Z"
+	keyTmuxHome = "\x1b[1~"
+	keyTmuxEnd  = "\x1b[4~"
+)
+
+func TestKeys_AltShortcutsArriveTogether(t *testing.T) {
+	const words = 200
+
+	long := strings.TrimSpace(strings.Repeat("ab ", words))
+
+	tests := []struct {
+		name string
+		text string
+		keys string
+		want string
+	}{
+		{name: "four", text: "one two three four five", keys: strings.Repeat(keyAltB, 4) + "X", want: "one Xtwo three four five"},
+		// The reads of wsget are shorter than the burst, and they end in the middle of a shortcut.
+		{name: "long burst", text: long, keys: strings.Repeat(keyAltB, words) + "X", want: "X" + long},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, echo)
+
+			term := startEditor(t, srv.url, xtermTerm)
+			term.press(t, tt.text+tt.keys)
+			term.waitFor(t, "X")
+			term.pressEnter(t)
+			term.waitFor(t, "<-")
+
+			term.quit(t, keyEsc)
+			assert.Equal(t, []message{text(tt.want)}, srv.messages())
+		})
+	}
+}
+
+func TestKeys_ControlKeyArrivesWithAltShortcut(t *testing.T) {
+	srv := startServer(t, echo)
+
+	term := startEditor(t, srv.url, xtermTerm)
+	term.leaveEditor(t)
+
+	term.open(t, keyAltB+keyEnter, requestPrompt)
+	term.quit(t, keyAltB+keyCtrlC)
+}
+
+// TestKeys_UnusedKeysDoNothing presses keys that have no use in a mode, and then checks that the mode goes on.
+func TestKeys_UnusedKeysDoNothing(t *testing.T) {
+	tests := []struct {
+		name string
+		keys string
+		// moves tells that the editor has a use for the keys: they leave the cursor at the end of the text.
+		moves bool
+	}{
+		{name: "Shift+Tab", keys: keyShiftTab},
+		{name: "Ctrl+Left", keys: "\x1b[1;5D"},
+		{name: "Alt with a character", keys: "\x1bx"},
+		{name: "Ctrl+Space", keys: "\x00"},
+		{name: "Home and End in tmux", keys: keyTmuxHome + keyTmuxEnd, moves: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, echo)
+			configDir := t.TempDir()
+
+			saveRequests(t, configDir, "get trades", "HA")
+
+			term := startEditor(t, srv.url, "WSGET_CONFIG_DIR="+configDir, xtermTerm)
+
+			// The character after the keys could be taken for the last one of a special key.
+			term.typeText(t, "abc")
+			term.press(t, tt.keys+"A")
+
+			if !tt.moves {
+				term.waitFor(t, "A")
+			}
+
+			term.typeText(t, "d")
+			term.pressEnter(t)
+			term.waitForReply(t, "abcAd")
+
+			term.press(t, tt.keys)
+			term.open(t, keyEnter, requestPrompt)
+
+			term.press(t, keyCtrlR)
+			term.waitFor(t, "fuzzy> ")
+			term.press(t, tt.keys+"H")
+			term.waitFor(t, "> HA")
+			term.press(t, keyEnter)
+			term.waitFor(t, "\r\x1b[K\x1b[JHA")
+			term.pressEnter(t)
+			term.waitForReply(t, "HA")
+
+			term.quit(t, keyEsc)
+			assert.Equal(t, []message{text("abcAd"), text("HA")}, srv.messages())
+		})
+	}
+}
