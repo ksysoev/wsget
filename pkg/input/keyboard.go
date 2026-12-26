@@ -105,11 +105,17 @@ func (k *Keyboard) resetCursorKeys() {
 }
 
 // needsApplicationKeys tells whether the keyboard library knows the arrow keys of the terminal named term only
-// by what it sends in application mode. This is so for tmux and screen, whose names may have a suffix, as in
-// "tmux-256color". The mode must stay off for a terminal such as xterm, for which the library expects the
-// sequences of normal mode.
+// by what it sends in application mode. This is so for tmux and screen, also with a suffix, as in "tmux-256color".
+// The mode must stay off if the library expects the sequences of normal mode, as it does for xterm. It may also do
+// so for a name with a dot, such as "screen.putty": that depends on the terminfo entry, so the mode is off for them.
 func needsApplicationKeys(term string) bool {
-	return strings.HasPrefix(term, "tmux") || strings.HasPrefix(term, "screen")
+	if strings.Contains(term, ".") {
+		return false
+	}
+
+	name, _, _ := strings.Cut(term, "-")
+
+	return name == "tmux" || name == "screen"
 }
 
 // writeToTerminal writes code to the controlling terminal, which stdout may not be.
