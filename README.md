@@ -275,10 +275,6 @@ macro:
         - wait 2
 ```
 
-### Macros presets
-
-- [Deriv API](https://github.com/ksysoev/wsget-deriv-api)
-
 ## License
 
 wsget is licensed under the MIT License. See the LICENSE file for more information.
