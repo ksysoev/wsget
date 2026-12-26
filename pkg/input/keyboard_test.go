@@ -98,3 +98,27 @@ func TestOpenKeyboard(t *testing.T) {
 		})
 	}
 }
+
+func TestNeedsApplicationKeys(t *testing.T) {
+	tests := []struct {
+		term string
+		want bool
+	}{
+		{term: "tmux", want: true},
+		{term: "tmux-256color", want: true},
+		{term: "screen", want: true},
+		{term: "screen-256color", want: true},
+		{term: "screen.xterm-256color", want: true},
+		{term: "xterm"},
+		{term: "xterm-256color"},
+		{term: "rxvt-unicode"},
+		{term: "linux"},
+		{term: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.term, func(t *testing.T) {
+			assert.Equal(t, tt.want, needsApplicationKeys(tt.term))
+		})
+	}
+}
