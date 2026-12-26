@@ -54,7 +54,8 @@ type Options struct {
 
 // New initializes a new WebSocket connection configuration with specified URL and options.
 // It takes wsURL, a string representing the WebSocket URL, and opts, a pointer to Options with custom settings.
-// It returns a pointer to a Connection and possible error if the URL is empty, poorly formatted, or headers are invalid.
+// It returns a pointer to a Connection and possible error if the URL is empty, poorly formatted, has no host or
+// a scheme other than ws, wss, http and https, or if headers are invalid. The error never quotes the URL, which can hold secrets.
 func New(wsURL string, opts *Options) (*Connection, error) {
 	if wsURL == "" {
 		return nil, errors.New("url is empty")
@@ -65,8 +66,8 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 	}
 
 	parsedURL, err := url.Parse(wsURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse WebSocket URL %q: %w", wsURL, err)
+	if err != nil || !isWebSocketURL(parsedURL) {
+		return nil, errInvalidURL
 	}
 
 	httpCli := &http.Client{
@@ -121,6 +122,7 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // Connect establishes a WebSocket connection using the specified context.
 // It returns an error if the onMessage callback is not set, the connection attempt fails,
 // or if a connection is already established.
+// The error of a failed attempt shows a URL only without credentials, query string and fragment, because these can hold secrets.
 // The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
 	if c.onMessage == nil {
@@ -137,7 +139,7 @@ func (c *Connection) Connect(ctx context.Context) error {
 	}
 
 	if err != nil {
-		err = handleError(err)
+		err = handleError(redactURLError(err))
 		if err != nil {
 			return fmt.Errorf("failed to dial WebSocket: %w", err)
 		}
