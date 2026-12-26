@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fatih/color"
+	"github.com/ksysoev/wsget/pkg/terminal"
 )
 
 type executionContext struct {
@@ -37,15 +38,15 @@ func (c *executionContext) Print(data string, attr ...color.Attribute) error {
 
 // PrintToFile writes the given data to the specified output file in the execution context.
 // It takes data of type string, which is the content to be written to the file.
+// The data is written as it is, unless the output file is a terminal, such as /dev/tty: there its control characters
+// are escaped, as in the messages shown on a terminal.
 // It returns an error if writing to the output file fails or if there is an I/O issue.
 func (c *executionContext) PrintToFile(data string) error {
 	if c.outputFile == nil {
 		return nil
 	}
 
-	_, err := fmt.Fprintln(c.outputFile, data)
-
-	return err
+	return terminal.Fprintf(c.outputFile, "%s\n", data)
 }
 
 // FormatMessage formats a Message based on its type and data.
