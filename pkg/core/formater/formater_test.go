@@ -10,7 +10,7 @@ import (
 )
 
 func TestFormat_FormatMessage(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	formattedTextMsg, err := formater.FormatMessage(core.Request, "TestFormat_FormatMessage")
 	if err != nil {
@@ -54,7 +54,7 @@ func TestFormat_FormatMessage(t *testing.T) {
 }
 
 func TestFormat_FormatForFile(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	formattedTextMsg, err := formater.FormatForFile(core.Request, "TestFormat_FormatForFile")
 	if err != nil {
@@ -88,7 +88,7 @@ func TestFormat_FormatForFile(t *testing.T) {
 }
 
 func TestFormat_JSONLookingData(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	// Every text here is both valid base64 and valid JSON.
 	tests := []struct {
@@ -131,7 +131,7 @@ func TestFormat_BinaryNotColouredAsJSON(t *testing.T) {
 
 	t.Cleanup(func() { color.NoColor = noColor })
 
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	request, err := formater.FormatMessage(core.RequestBinary, "1e10")
 	assert.NoError(t, err)
@@ -143,7 +143,7 @@ func TestFormat_BinaryNotColouredAsJSON(t *testing.T) {
 }
 
 func TestFormat_KeepsNumbers(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	numbers := []string{
 		"0",
@@ -176,7 +176,7 @@ func TestFormat_KeepsNumbers(t *testing.T) {
 }
 
 func TestFormat_EscapesKeys(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	tests := []struct {
 		name string
@@ -204,6 +204,88 @@ func TestFormat_EscapesKeys(t *testing.T) {
 	}
 }
 
+// Escaping looks for the characters in the output, so it must neither touch the codes of the colours nor depend on them.
+func TestFormat_EscapesHighControlsInJSON(t *testing.T) {
+	noColor := color.NoColor
+
+	t.Cleanup(func() { color.NoColor = noColor })
+
+	data := "{\"k\u009b2Jx\":[\"\u007f\u0080é日本👩\u00a0\u009f\",{\"\u007f\":\"\\u009b\"}],\"plain\":1}"
+	want := `{
+  "k\u009b2Jx": [
+    "\u007f\u0080é日本👩` + "\u00a0" + `\u009f",
+    {
+      "\u007f": "\u009b"
+    }
+  ],
+  "plain": 1
+}`
+
+	for _, escapeControls := range []bool{false, true} {
+		formater := NewFormat(escapeControls)
+
+		for _, msgType := range []core.MessageType{core.Request, core.Response} {
+			color.NoColor = true
+
+			message, err := formater.FormatMessage(msgType, data)
+			assert.NoError(t, err)
+			assert.Equal(t, want, message)
+			assert.JSONEq(t, data, message)
+
+			color.NoColor = false
+
+			message, err = formater.FormatMessage(msgType, data)
+			assert.NoError(t, err)
+			assert.Contains(t, message, "\x1b[33m\"\\u009b\"\x1b[")
+			assert.NotContains(t, message, "\u009b")
+		}
+
+		file, err := formater.FormatForFile(core.Response, data)
+		assert.NoError(t, err)
+		assert.Equal(t, "{\"k\u009b2Jx\":[\"\u007f\u0080é日本👩\u00a0\u009f\",{\"\u007f\":\"\u009b\"}],\"plain\":1}", file)
+	}
+}
+
+func TestFormat_ControlsInText(t *testing.T) {
+	const data = "a\x1b[2Jb\rc\u009b\r\n\té"
+
+	tests := []struct {
+		name           string
+		want           string
+		escapeControls bool
+	}{
+		{name: "for a terminal", escapeControls: true, want: `a\u001b[2Jb\u000dc\u009b` + "\r\n\té"},
+		{name: "for a pipe", escapeControls: false, want: data},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			formater := NewFormat(tt.escapeControls)
+
+			for _, msgType := range []core.MessageType{core.Request, core.Response} {
+				message, err := formater.FormatMessage(msgType, data)
+				assert.NoError(t, err)
+				assert.Equal(t, tt.want, message)
+
+				file, err := formater.FormatForFile(msgType, data)
+				assert.NoError(t, err)
+				assert.Equal(t, data, file)
+			}
+		})
+	}
+}
+
+func TestFormat_KeepsOwnColorsWhenEscaping(t *testing.T) {
+	noColor := color.NoColor
+	color.NoColor = false
+
+	t.Cleanup(func() { color.NoColor = noColor })
+
+	message, err := NewFormat(true).FormatMessage(core.Response, "\x1b[31mred")
+	assert.NoError(t, err)
+	assert.Equal(t, color.CyanString(`\u001b[31mred`), message)
+}
+
 func TestJSONFormat_EscapesKeysOnlyInOutput(t *testing.T) {
 	jsonFormat := NewJSONFormat()
 	data := map[string]any{`k"x`: []any{map[string]any{`a\b`: "v"}}}
@@ -218,7 +300,7 @@ func TestJSONFormat_EscapesKeysOnlyInOutput(t *testing.T) {
 }
 
 func TestFormat_TextAfterJSONValue(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	for _, data := range []string{`{"b": 1, "a": 2} {"c": 3}`, `{"b": 1, "a": 2} text`, `{"b": 1, "a": 2}}`, "[1, 2],", ""} {
 		t.Run(data, func(t *testing.T) {
@@ -237,7 +319,7 @@ func TestFormat_TextAfterJSONValue(t *testing.T) {
 }
 
 func TestFormat_formatTextMessage(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	requestData := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
 
@@ -277,7 +359,7 @@ func TestFormat_formatTextMessage(t *testing.T) {
 }
 
 func TestFormat_formatJSONMessage(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	// Test request message formatting as JSON
 	requestData := map[string]interface{}{
@@ -326,7 +408,7 @@ func TestFormat_formatJSONMessage(t *testing.T) {
 }
 
 func TestFormat_formatJSONMessage_BinaryTypes(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	data := map[string]interface{}{
 		"status": "200",
@@ -345,7 +427,7 @@ func TestFormat_formatJSONMessage_BinaryTypes(t *testing.T) {
 }
 
 func TestFormat_parseJSON(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	// Test valid JSON parsing
 	validJSON := `{"status": 200, "body": "Hello, world!"}`
@@ -372,14 +454,14 @@ func TestFormat_parseJSON(t *testing.T) {
 }
 
 func TestFormat_UnexpectedTextMessageType(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	_, err := formater.formatTextMessage(core.MessageType(99), "test")
 	assert.EqualError(t, err, "unexpected message type: Not defined")
 }
 
 func TestFormat_UnexpectedJSONMessageType(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	testData := map[string]interface{}{
 		"test": "data",
@@ -390,7 +472,7 @@ func TestFormat_UnexpectedJSONMessageType(t *testing.T) {
 }
 
 func TestFormatMessage_UnexpectedType(t *testing.T) {
-	formater := NewFormat()
+	formater := NewFormat(false)
 
 	// Test with text data
 	_, err := formater.FormatMessage(core.MessageType(99), "test")

@@ -246,8 +246,13 @@ func pushDuringPing(msgs ...message) behaviour {
 // closeWith returns the behaviour of a server that closes the connection with code at once.
 // With websocket.StatusNoStatusRcvd the close frame carries no status.
 func closeWith(code websocket.StatusCode) behaviour {
+	return closeWithReason(code, "")
+}
+
+// closeWithReason returns the behaviour of a server that closes the connection with code and reason at once.
+func closeWithReason(code websocket.StatusCode, reason string) behaviour {
 	return func(_ context.Context, _ *server, c *websocket.Conn) {
-		_ = c.Close(code, "")
+		_ = c.Close(code, reason)
 	}
 }
 

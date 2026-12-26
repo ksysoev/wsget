@@ -7,7 +7,7 @@ import (
 )
 
 func TestTextFormat_FormatRequest(t *testing.T) {
-	tf := NewTextFormat()
+	tf := NewTextFormat(false)
 	data := "test request data"
 	expectedOutput := color.New(color.FgGreen).Sprintf("test request data")
 
@@ -22,7 +22,7 @@ func TestTextFormat_FormatRequest(t *testing.T) {
 }
 
 func TestTextFormat_FormatResponse(t *testing.T) {
-	tf := NewTextFormat()
+	tf := NewTextFormat(false)
 	data := "test response data"
 	expectedOutput := color.New(color.FgHiRed).Sprintf("test response data")
 
@@ -37,7 +37,7 @@ func TestTextFormat_FormatResponse(t *testing.T) {
 }
 
 func TestTextFormat_FormatForFile(t *testing.T) {
-	tf := NewTextFormat()
+	tf := NewTextFormat(false)
 	data := "test data"
 
 	expectedOutput := "test data"

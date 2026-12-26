@@ -60,6 +60,7 @@ func (jf *JSONFormat) FormatForFile(data any) (string, error) {
 }
 
 // marshalColored formats the given data with the given colorjson formatter.
+// The characters U+007F to U+009F, which JSON allows as they are, are escaped.
 func marshalColored(formatter *colorjson.Formatter, data any) (string, error) {
 	escaped, err := escapeKeys(data)
 	if err != nil {
@@ -71,7 +72,26 @@ func marshalColored(formatter *colorjson.Formatter, data any) (string, error) {
 		return "", err
 	}
 
-	return string(output), nil
+	return escapeHighControls(string(output)), nil
+}
+
+// escapeHighControls returns the given JSON text with the characters U+007F to U+009F escaped. A terminal can act
+// on them, and encoding/json escapes only the control characters below U+0020.
+// They can only be a part of a string or a key, where the escape means the same. The codes of the colors have none.
+func escapeHighControls(text string) string {
+	var escaped strings.Builder
+
+	escaped.Grow(len(text))
+
+	for _, char := range text {
+		if char >= 0x7f && char <= 0x9f {
+			_, _ = fmt.Fprintf(&escaped, `\u%04x`, char)
+		} else {
+			escaped.WriteRune(char)
+		}
+	}
+
+	return escaped.String()
 }
 
 // escapeKeys returns a copy of the given data with the object keys escaped as in JSON text.
