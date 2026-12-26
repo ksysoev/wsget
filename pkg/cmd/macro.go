@@ -36,8 +36,8 @@ func createMacroDownloadRunner(args *flags, filename *string) func(cmd *cobra.Co
 // A file that is saved but cannot be made private to its owner gives a warning on stderr and no error.
 // It creates the macro directory in the configuration directory when it is missing, as the connect command does.
 // It returns an error if the URL is missing, the name is not a file name, the current user cannot be retrieved, the macro directory or the file creation fails,
-// the download takes longer than its time limit, or the macro download encounters an issue such as invalid YAML
-// or unsupported macro version.
+// the download takes longer than its time limit, or the macro download encounters an issue such as invalid YAML,
+// unsupported macro version or a macro that another file already defines for the same domain.
 func runMacroDownloadCommand(ctx context.Context, args *flags, name *string, unnamedArgs []string) error {
 	url := unnamedArgs[0]
 	if url == "" {

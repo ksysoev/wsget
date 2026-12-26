@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 )
@@ -31,25 +32,28 @@ const (
 var ErrNotPrivate = errors.New("macro file is saved, but its permissions cannot be restricted to its owner")
 
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
-// It takes ctx of type context.Context, filepath of type string and rawURL of type string as inputs.
+// It takes ctx of type context.Context, path of type string and rawURL of type string as inputs.
 // The download stops when ctx is cancelled or when it takes longer than 30 seconds.
 // The saved file is private to its owner, and it records the URL without credentials, query string and fragment.
+// An existing file at the given path is replaced.
 // If an existing file or the file system does not allow that restriction, the file is saved all the same
 // and the returned error wraps ErrNotPrivate.
-// It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
+// It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, the macro version is unsupported,
+// or another macro file in the same directory already defines one of the macros for the same domain. Nothing is saved then.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
-func Download(ctx context.Context, filepath, rawURL string) error {
-	return download(ctx, filepath, rawURL, downloadTimeout)
+func Download(ctx context.Context, path, rawURL string) error {
+	return download(ctx, path, rawURL, downloadTimeout)
 }
 
 // download downloads a macro configuration file from the specified URL and saves it to the given file path.
-// It takes ctx of type context.Context, filepath and rawURL of type string, and timeout of type time.Duration,
+// It takes ctx of type context.Context, path and rawURL of type string, and timeout of type time.Duration,
 // the time limit for the whole request, reading the response body included.
 // It reads at most maxDownloadSize bytes of the response body, plus one to detect a larger file.
 // It returns an error if ctx is cancelled, the time limit expires, the download fails, the file is larger than
-// maxDownloadSize, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
+// maxDownloadSize, the file cannot be created, the YAML unmarshalling fails, the macro version is unsupported,
+// or another macro file in the same directory already defines one of the macros for the same domain.
 // An error that wraps ErrNotPrivate means the file was saved, but is not restricted to its owner.
-func download(ctx context.Context, filepath, rawURL string, timeout time.Duration) error {
+func download(ctx context.Context, path, rawURL string, timeout time.Duration) error {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -89,16 +93,82 @@ func download(ctx context.Context, filepath, rawURL string, timeout time.Duratio
 
 	cfg.SetSource(sourceURL(req.URL))
 
-	if _, err := cfg.CreateRepo(); err != nil {
+	repo, err := cfg.CreateRepo()
+	if err != nil {
 		return fmt.Errorf("fail to create commands: %w", err)
 	}
 
-	file, err := os.OpenFile(filepath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, macroFileMode)
+	if err := checkDuplicates(path, repo); err != nil {
+		return fmt.Errorf("fail to save macro: %w", err)
+	}
+
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, macroFileMode)
 	if err != nil {
 		return fmt.Errorf("fail to create file: %w", err)
 	}
 
 	return saveConfig(file, cfg)
+}
+
+// checkDuplicates checks that the macros of repo can be saved to path next to the other macro files of its directory.
+// Sessions refuse to start when two files define the same macro for their host.
+// The file at path itself is not checked, because it is replaced. A duplicate that it already has with another file
+// is accepted, so that a file in use can always be updated. A file that cannot be loaded is skipped:
+// sessions already report it, and it must not prevent a download.
+// It returns an error if the directory cannot be read or another file defines one of the macros for the same domain.
+func checkDuplicates(path string, repo *Repo) error {
+	dir := filepath.Dir(path)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("fail to read macro directory: %w", err)
+	}
+
+	// A missing file leaves target nil, which is not the same file as any entry.
+	target, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("fail to check macro file: %w", err)
+	}
+
+	replaced := loadReplaced(path)
+
+	for _, entry := range entries {
+		if !isMacroFile(entry) {
+			continue
+		}
+
+		// The names are not compared: on a case-insensitive file system different names can be the same file.
+		if info, err := entry.Info(); err != nil || os.SameFile(target, info) {
+			continue
+		}
+
+		other, err := LoadFromFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+
+		if name, host, ok := repo.findDuplicate(other, replaced); ok {
+			return fmt.Errorf("macro %q is already defined for %q in file %q", name, host, entry.Name())
+		}
+	}
+
+	return nil
+}
+
+// loadReplaced returns the macros of the file at path that a download is about to replace.
+// It returns an empty Repo if there is no such file or it cannot be loaded. Only a regular file is read:
+// path can be a symbolic link to a device, and reading that can block.
+func loadReplaced(path string) *Repo {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return New(nil)
+	}
+
+	repo, err := LoadFromFile(path)
+	if err != nil {
+		return New(nil)
+	}
+
+	return repo
 }
 
 // sourceURL returns the address to record as the source of a macro file downloaded from u.

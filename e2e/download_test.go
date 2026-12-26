@@ -193,6 +193,28 @@ func TestDownload_RejectsFile(t *testing.T) {
 	}
 }
 
+func TestDownload_RejectsDuplicateMacro(t *testing.T) {
+	configDir := t.TempDir()
+	url := serveMacro(t, macroFile(serverDomain, "greet", "send hello"))
+
+	assertSuccess(t, runWsgetIn(t, configDir, "download", url, "-n", "one.yaml"), "")
+
+	res := runWsgetIn(t, configDir, "download", url, "-n", "two.yaml")
+
+	assertFailure(t, res, `macro "greet" is already defined for "`+serverDomain+`" in file "one.yaml"`)
+	assert.NoFileExists(t, macroPath(configDir, "two.yaml"))
+
+	// The same file name replaces the file.
+	assertSuccess(t, runWsgetIn(t, configDir, "download", url, "-n", "one.yaml"), "")
+
+	srv := startServer(t, echo)
+
+	res = runWsgetIn(t, configDir, srv.url, "-i", writeScript(t, "greet", "exit"))
+
+	assertSuccess(t, res, "")
+	assert.Equal(t, []message{text("hello")}, srv.messages())
+}
+
 func TestDownload_StoppedBySIGINT(t *testing.T) {
 	tests := []struct {
 		name string

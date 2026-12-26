@@ -3,6 +3,7 @@ package macro
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/ksysoev/wsget/pkg/core"
@@ -75,6 +76,36 @@ func (m *Repo) matchesHost(host string) bool {
 	return false
 }
 
+// findDuplicate looks for a macro that both m and other define for the same host.
+// It leaves out the duplicates that replaced, the repo that m takes the place of, already has with other for that host.
+// It returns the name of the macro and the host, and true if there is one. The host "*.example.com" stands for any subdomain.
+func (m *Repo) findDuplicate(other, replaced *Repo) (name, host string, ok bool) {
+	names := m.GetNames()
+	slices.Sort(names)
+
+	// Domains only narrow down to subdomains, so when a host matches both repos, one of their own domains does too.
+	for _, domain := range slices.Concat(m.domains, other.domains) {
+		host := domain
+		if strings.HasPrefix(domain, ".") {
+			host = "*" + domain
+		}
+
+		if !m.matchesHost(host) || !other.matchesHost(host) {
+			continue
+		}
+
+		for _, name := range names {
+			if other.macro[name] == nil || (replaced.macro[name] != nil && replaced.matchesHost(host)) {
+				continue
+			}
+
+			return name, host, true
+		}
+	}
+
+	return "", "", false
+}
+
 // Get returns the Executer associated with the given name, or an error if the name is not found.
 func (m *Repo) Get(name, argString string) (core.Executer, error) {
 	if cmd, ok := m.macro[name]; ok {
@@ -126,6 +157,12 @@ func LoadFromFile(path string) (r *Repo, err error) {
 	return cfg.CreateRepo()
 }
 
+// isMacroFile reports whether a session loads the given entry of the macro directory:
+// it is not a directory and its name ends in .yaml or .yml.
+func isMacroFile(entry os.DirEntry) bool {
+	return !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".yaml") || strings.HasSuffix(entry.Name(), ".yml"))
+}
+
 // LoadMacroForDomain loads and merges macros for a specific domain from YAML files in a given directory.
 // It takes macroDir, a string specifying the directory path, and domain, a string specifying the target domain.
 // It returns a pointer to a Repo containing merged macros for the domain, or an error in case of failure.
@@ -141,7 +178,7 @@ func LoadMacroForDomain(macroDir, domain string) (*Repo, error) {
 	var macro *Repo
 
 	for _, file := range files {
-		if file.IsDir() || (!strings.HasSuffix(file.Name(), ".yaml") && !strings.HasSuffix(file.Name(), ".yml")) {
+		if !isMacroFile(file) {
 			continue
 		}
 
