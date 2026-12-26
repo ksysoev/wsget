@@ -79,11 +79,17 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 		return fmt.Errorf("fail to download macro: %w", errInvalidURL)
 	}
 
-	client := &http.Client{CheckRedirect: checkRedirect}
+	// The address in use: the user's, or after a redirect the one it leads to, even if that redirect is refused.
+	current := req.URL
+	client := &http.Client{CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		current = next.URL
+
+		return checkRedirect(next, via)
+	}}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return newFetchError(ctx, reqCtx, timeout, err)
+		return newFetchError(ctx, reqCtx, timeout, current, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -98,7 +104,7 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadSize+1))
 	if err != nil {
-		return newFetchError(ctx, reqCtx, timeout, err)
+		return newFetchError(ctx, reqCtx, timeout, current, err)
 	}
 
 	if len(body) > maxDownloadSize {
@@ -287,11 +293,11 @@ func newTooLargeError() error {
 
 // newFetchError builds the error for a request or a response body read that failed.
 // It takes ctx, the caller's context, reqCtx, the request's context that carries the time limit,
-// timeout of type time.Duration, that limit, and err, the failure itself.
+// timeout of type time.Duration, that limit, current, the address in use, and err, the failure itself.
 // It must not be used for a failure to parse or validate the file: those are not caused by the contexts.
 // It returns an error that wraps ctx's error when the caller's context is done, context.DeadlineExceeded
 // when only the time limit expired, and err without the secrets of its URL otherwise.
-func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, err error) error {
+func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, current *url.URL, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("fail to download macro: %w", ctxErr)
 	}
@@ -300,31 +306,26 @@ func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, err error
 		return fmt.Errorf("fail to download macro: timed out after %s: %w", timeout, context.DeadlineExceeded)
 	}
 
-	return fmt.Errorf("fail to download macro: %w", redactURLError(err))
+	return fmt.Errorf("fail to download macro: %w", redactURLError(err, current))
 }
 
 // redactURLError removes the secrets of the URL from err, a failure of the HTTP client.
-// The client masks only the password in the URL of its errors. That URL is the one that failed,
-// which after a redirect is not the one the user gave.
+// It takes current, the address in use when it failed. After a redirect it is not the one the user gave.
+// The URL in the client's error is not used: the client masks only the password in it and writes the user name decoded,
+// so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if it is not a *url.Error, errInvalidRedirect if the server redirected to an address
-// that cannot be used, and otherwise a copy of err that keeps the cause.
-func redactURLError(err error) error {
+// that cannot be used, and otherwise a *url.Error that keeps the cause and shows only the scheme, host and path of current.
+func redactURLError(err error, current *url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
 		return err
 	}
 
-	// The client has no error type for this failure, so only its text tells it apart.
-	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
+	// The client has no error type for a redirect address that cannot be parsed, so only its text tells it apart.
+	// The user's own URL is already checked, so another unusable one comes from a redirect too.
+	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") || !isHTTPURL(current) {
 		return errInvalidRedirect
 	}
 
-	// The user's own URL is already checked, so an unusable one comes from a redirect.
-	// A relative one is fine: the client reports the address like that after too many redirects.
-	u, parseErr := url.Parse(urlErr.URL)
-	if parseErr != nil || (u.IsAbs() && !isHTTPURL(u)) {
-		return errInvalidRedirect
-	}
-
-	return &url.Error{Op: urlErr.Op, URL: sourceURL(u), Err: urlErr.Err}
+	return &url.Error{Op: urlErr.Op, URL: sourceURL(current), Err: urlErr.Err}
 }
