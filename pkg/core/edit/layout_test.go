@@ -3,6 +3,7 @@ package edit
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,12 +21,16 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// screen is a terminal that is high enough never to scroll. Like a real one, it keeps the cursor in a row
-// that has just become full until the next character comes.
+// screen is a terminal. Like a real one, it keeps the cursor in a row that has just become full until the next
+// character comes. Unlike a real one, it fails if the cursor is moved out of the screen.
 type screen struct {
-	t         *testing.T
-	rows      [][]string
-	columns   int
+	t       *testing.T
+	rows    [][]string
+	columns int
+	// height is the number of rows, or 0 if the screen never scrolls.
+	height int
+	// top is the first row on the screen. The ones before it were scrolled off.
+	top       int
 	row       int
 	column    int
 	isRowFull bool
@@ -41,6 +46,10 @@ func newScreen(t *testing.T, columns int) *screen {
 func (s *screen) line() []string {
 	for len(s.rows) <= s.row {
 		s.rows = append(s.rows, make([]string, s.columns))
+	}
+
+	if s.height > 0 {
+		s.top = max(s.top, s.row-s.height+1)
 	}
 
 	return s.rows[s.row]
@@ -156,10 +165,15 @@ func (s *screen) escape(output string) int {
 	switch code {
 	case 'A':
 		s.row -= count
-		require.GreaterOrEqual(s.t, s.row, 0, "the cursor left the screen")
+		require.GreaterOrEqual(s.t, s.row, s.top, "the cursor left the screen")
 	case 'B':
 		s.row += count
 		require.Less(s.t, s.row, len(s.rows), "the cursor moved to a row that may not be on the screen")
+	case 'M':
+		require.LessOrEqual(s.t, s.row+count, len(s.rows))
+
+		s.rows = append(s.rows[:s.row], s.rows[s.row+count:]...)
+		s.column = 0
 	case 'C':
 		s.column = min(s.column+count, s.columns-1)
 	default:
@@ -193,7 +207,12 @@ func (s *screen) String() string {
 }
 
 func newWrappedContent(columns int, prompt string) *Content {
-	return &Content{width: func() int { return columns }, prompt: prompt}
+	return newTallContent(columns, 0, prompt)
+}
+
+// newTallContent returns a Content for a terminal with the given number of columns and rows.
+func newTallContent(columns, height int, prompt string) *Content {
+	return &Content{size: func() (int, int) { return columns, height }, prompt: prompt}
 }
 
 // showContent returns a screen that shows an editor with the text and the cursor at pos, every character in its cell.
@@ -339,6 +358,123 @@ func TestEditor_SlowKeyIsNotAPause(t *testing.T) {
 	assert.True(t, editor.isPasting())
 }
 
+// showOnly removes the rows of the text that an editor in a terminal with the given height hides, if top is the first
+// row it shows and total the number of rows the text takes. It fails if the cursor is hidden, or if there is room
+// for more rows.
+func (s *screen) showOnly(top, total, height int) {
+	s.t.Helper()
+
+	if height == 0 {
+		require.Zero(s.t, top)
+		return
+	}
+
+	// The cursor may be in a row without characters after the last one.
+	s.line()
+
+	shown := height - 1
+
+	require.LessOrEqual(s.t, top, max(total-shown, 0), "there is room for the rows above")
+
+	s.rows = append(s.rows[:1], s.rows[1+top:min(1+top+shown, len(s.rows))]...)
+	s.row -= top
+
+	require.Positive(s.t, s.row, "the cursor is above the visible rows")
+	require.Less(s.t, s.row, 1+shown, "the cursor is below the visible rows")
+}
+
+func TestContent_EditsBeginningOfTallText(t *testing.T) {
+	lines := make([]string, 40)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %d", i)
+	}
+
+	tests := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			name: "one long line",
+			text: strings.Repeat("a", 3000),
+			want: append([]string{"aXa" + strings.Repeat("a", 77)}, slices.Repeat([]string{strings.Repeat("a", 80)}, 22)...),
+		},
+		{
+			name: "many lines",
+			text: strings.Join(lines, "\n"),
+			want: append([]string{"lXine 0"}, lines[1:23]...),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTallContent(80, 24, "")
+			s := newScreen(t, 80)
+			s.height = 24
+			s.write(above + "\n")
+
+			for _, r := range tt.text {
+				s.write(c.InsertSymbol(r))
+			}
+
+			assert.Zero(t, s.top, "the text must not scroll the screen")
+
+			s.write(c.MoveToPosition(1))
+			s.write(c.InsertSymbol('X'))
+			assert.Equal(t, above+"\n"+strings.Join(tt.want, "\n"), s.String())
+			assert.Equal(t, []int{1, 2}, []int{s.row, s.column})
+
+			s.write(c.Clear())
+			assert.Equal(t, above, s.String())
+			assert.Equal(t, []int{1, 0}, []int{s.row, s.column})
+		})
+	}
+}
+
+func TestContent_PastesTallTextWithoutRepainting(t *testing.T) {
+	c := newTallContent(80, 24, "")
+	written := 0
+
+	for range 1000 {
+		for _, r := range "a line\n" {
+			written += len(c.InsertSymbol(r))
+		}
+	}
+
+	assert.Less(t, written, 7000+1000*len("\x1b[22A\r\x1b[1M\x1b[21B\r\x1b[6C"))
+}
+
+func TestContent_ResizedTerminal(t *testing.T) {
+	text := "0\n1\n2\n3\n4\n5\n6\n7\n8\n9"
+
+	tests := []struct {
+		name          string
+		run           func(c *Content) string
+		want          string
+		before, after int
+	}{
+		{name: "higher", before: 5, after: 20, run: (*Content).MovePositionLeft, want: text},
+		{name: "a bit higher", before: 5, after: 7, run: (*Content).MovePositionLeft, want: "4\n5\n6\n7\n8\n9"},
+		{name: "lower", before: 20, after: 4, run: (*Content).MovePositionLeft, want: "7\n8\n9"},
+		{name: "typing in a higher one", before: 5, after: 20, run: func(c *Content) string { return c.InsertSymbol('x') }, want: text + "x"},
+		{name: "clear", before: 5, after: 20, run: (*Content).Clear, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			height := tt.before
+			c := &Content{size: func() (int, int) { return 10, height }}
+			s := newScreen(t, 10)
+			s.write(above + "\n")
+			s.write(c.ReplaceText(text))
+
+			height = tt.after
+			s.write(tt.run(c))
+			assert.Equal(t, strings.TrimSpace(above+"\n"+tt.want), s.String())
+		})
+	}
+}
+
 // TestContent_ScreenShowsText does random changes and checks after each that the screen shows the text and the cursor.
 func TestContent_ScreenShowsText(t *testing.T) {
 	const changes = 400
@@ -352,11 +488,17 @@ func TestContent_ScreenShowsText(t *testing.T) {
 
 	for name, alphabet := range symbols {
 		for _, prompt := range []string{"", ":"} {
-			for _, columns := range []int{4, 7, 20, 1000} {
-				t.Run(fmt.Sprintf("%s/prompt %q/%d columns", name, prompt, columns), func(t *testing.T) {
+			for _, size := range [][2]int{
+				{4, 0}, {7, 0}, {20, 0}, {1000, 0},
+				{3, 4}, {4, 2}, {4, 3}, {7, 5}, {20, 3}, {20, 6}, {1000, 3}, {1000, 6},
+			} {
+				columns, height := size[0], size[1]
+
+				t.Run(fmt.Sprintf("%s/prompt %q/%d columns/%d rows", name, prompt, columns, height), func(t *testing.T) {
 					rnd := rand.New(rand.NewPCG(1, uint64(columns))) //nolint:gosec // repeatable test data
-					c := newWrappedContent(columns, prompt)
+					c := newTallContent(columns, height, prompt)
 					s := newScreen(t, columns)
+					s.height = height
 					s.write(above + "\n" + prompt)
 
 					randomText := func() string {
@@ -400,6 +542,7 @@ func TestContent_ScreenShowsText(t *testing.T) {
 						s.write(output)
 
 						want := showContent(t, columns, prompt, c.text, c.pos)
+						want.showOnly(c.view.top, c.layout().end(c.text).row+1, height)
 						context := fmt.Sprintf("%s of %q at %d wrote %q", op.name, before, pos, output)
 
 						require.Equal(t, want.String(), s.String(), context)

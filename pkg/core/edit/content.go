@@ -19,14 +19,24 @@ const (
 // Content is the text of an editor and the position of the cursor in it. Its methods return the output
 // that brings the screen up to date with the change they make.
 type Content struct {
-	// width returns the number of columns of the terminal, or 0 if it is unknown. Without it, the width is unknown too.
-	width func() int
+	// size returns the number of columns and rows of the terminal, or zeros if it is unknown.
+	// Without it, the size is unknown too.
+	size func() (columns, rows int)
 	// prompt is shown in the first row before the text. It is empty if the text starts in the first column.
 	prompt string
 	text   []rune
 	// typed is set while symbols are added at the end of the text, to keep pasting a long text fast.
 	typed typedEnd
-	pos   int
+	// view is the part of the text that is on the screen. The cursor is always in it.
+	view view
+	pos  int
+}
+
+// view tells which rows of the text the screen shows: as many as the layout has room for, from the row top on.
+type view struct {
+	// layout is the one the text was drawn in. The terminal may have another size since then.
+	layout layout
+	top    int
 }
 
 // typedEnd is the cell after the text in the given layout. It is unknown if isKnown is false.
@@ -47,36 +57,65 @@ func NewContent() *Content {
 // ReplaceText replaces the current text with the given text and returns the resulting string.
 func (c *Content) ReplaceText(text string) string {
 	output := c.Clear()
-	c.text = []rune(text)
-	c.pos = len(c.text)
+	l, runes := c.view.layout, []rune(text)
 
-	return output + c.render(c.layout(), 0)
+	if !l.fits(runes) {
+		return output + c.repaint(l, runes, len(runes))
+	}
+
+	c.text = runes
+	c.pos = len(c.text)
+	written, _ := c.render(l, 0)
+
+	return output + written
 }
 
 // layout returns the layout of the text in the terminal as it is now.
 func (c *Content) layout() layout {
 	l := layout{start: textWidth([]rune(c.prompt))}
-	if c.width != nil {
-		l.columns = max(c.width(), 0)
+	if c.size == nil {
+		return l
+	}
+
+	columns, rows := c.size()
+	l.columns = max(columns, 0)
+
+	// One row is left for what the open hook writes above the text. The close hook must find it there.
+	if rows > 0 {
+		l.rows = max(rows-1, 1)
 	}
 
 	return l
 }
 
-// render returns the output that writes the text from the given position to its end, where it leaves the cursor.
-// Everything after that position must be blank on the screen.
-func (c *Content) render(l layout, from int) string {
-	var output strings.Builder
+// isPlain reports whether the given text is plain in the layout and the screen was drawn in the same layout.
+func (c *Content) isPlain(l layout, text []rune) bool {
+	return c.view.layout == l && l.isPlain(text)
+}
+
+// render returns the output that writes the visible text from the given position on, and the cell where it leaves
+// the cursor. That is the end of the text, or a place in the last visible row if the text goes on below it.
+// Everything after the position must be blank on the screen.
+func (c *Content) render(l layout, from int) (output string, end cell) {
+	var written strings.Builder
 
 	at := l.end(c.text[:from])
+	last := c.view.top + l.rows - 1
 	isRowFull := false
 
-	for _, r := range c.text[from:] {
-		if isRowFull && movesCursor(r) {
-			output.WriteString(wrapRow)
+	for i := from; i < len(c.text); i++ {
+		r := c.text[i]
+
+		// A line break in the last visible row would scroll the screen.
+		if row := l.rowOf(c.text, i, at); l.rows > 0 && (row > last || (row == last && r == NewLine)) {
+			break
 		}
 
-		output.WriteRune(r)
+		if isRowFull && movesCursor(r) {
+			written.WriteString(wrapRow)
+		}
+
+		written.WriteRune(r)
 
 		at = l.advance(at, r)
 
@@ -87,20 +126,31 @@ func (c *Content) render(l layout, from int) string {
 		}
 	}
 
-	if isRowFull {
-		output.WriteString(wrapRow)
+	// The cursor stays in the last visible row when that is full.
+	if l.rows > 0 && at.row > last {
+		return written.String(), cell{row: last, column: -1}
 	}
 
-	return output.String()
+	if isRowFull {
+		written.WriteString(wrapRow)
+	}
+
+	return written.String(), at
 }
 
 // moveTo moves the cursor to the given position and returns the output for that. It works for any text,
 // also when it is not plain.
 func (c *Content) moveTo(l layout, pos int) string {
+	to := l.end(c.text[:pos])
+
+	if c.view != (view{layout: l, top: l.scroll(c.view.top, to.row, l.end(c.text).row)}) {
+		return c.repaint(l, c.text, pos)
+	}
+
 	from := l.end(c.text[:c.pos])
 	c.pos = pos
 
-	return moveCursor(from, l.end(c.text[:pos]))
+	return moveCursor(from, to)
 }
 
 // redraw replaces the text, which must be the same before the position from, and moves the cursor to pos.
@@ -111,35 +161,94 @@ func (c *Content) redraw(l layout, text []rune, from, pos int) string {
 		from--
 	}
 
-	var output string
+	start, to := l.end(text[:from]), l.end(text[:pos])
+	top := l.scroll(c.view.top, to.row, l.end(text).row)
 
-	if from == 0 {
-		output = moveCursor(l.end(c.text[:c.pos]), cell{}) + clearBelow + c.prompt
-	} else {
-		output = c.moveTo(l, from) + clearBelow
+	if from == 0 || start.row < top || c.view != (view{layout: l, top: top}) {
+		return c.repaint(l, text, pos)
 	}
 
+	output := moveCursor(l.end(c.text[:c.pos]), start) + clearBelow
+
 	c.text = text
-	output += c.render(l, from)
-	c.pos = len(text)
+	c.pos = pos
+	c.typed.isKnown = false
+	written, end := c.render(l, from)
+
+	return output + written + moveCursor(end, to)
+}
+
+// repaint replaces the text, moves the cursor to pos and returns the output that writes all visible rows again.
+func (c *Content) repaint(l layout, text []rune, pos int) string {
+	output := c.moveToTop(l) + clearBelow
+	to := l.end(text[:pos])
+
+	c.view = view{layout: l, top: l.scroll(c.view.top, to.row, l.end(text).row)}
+	c.text = text
+	c.pos = pos
 	c.typed.isKnown = false
 
-	return output + c.moveTo(l, pos)
+	if c.view.top == 0 {
+		output += c.prompt
+	}
+
+	written, end := c.render(l, l.rowStart(text, c.view.top))
+
+	return output + written + moveCursor(end, to)
+}
+
+// moveToTop returns the output that moves the cursor to the beginning of the first visible row.
+func (c *Content) moveToTop(l layout) string {
+	row := 0
+
+	if c.view.layout == l {
+		row = l.end(c.text[:c.pos]).row - c.view.top
+	} else {
+		// The terminal has another size now, and it has wrapped the visible text again.
+		start := c.view.layout.rowStart(c.text, c.view.top)
+		if start > 0 {
+			l.start = 0
+		}
+
+		row = l.end(c.text[start:max(start, c.pos)]).row
+	}
+
+	return moveCursor(cell{row: row, column: -1}, cell{})
 }
 
 // appendSymbol adds a symbol at the end of the text, where the cursor is, and returns the output for that.
 func (c *Content) appendSymbol(l layout, symbol rune) string {
+	if c.view.layout != l {
+		return c.redraw(l, append(c.without(c.pos, c.pos), symbol), c.pos, c.pos+1)
+	}
+
 	if !c.typed.isKnown || c.typed.layout != l {
 		c.typed = typedEnd{layout: l, at: l.end(c.text), isKnown: true}
 	}
 
-	before := c.typed.at
-	c.typed.at = l.advance(before, symbol)
+	before, after := c.typed.at, l.advance(c.typed.at, symbol)
+	output := ""
+
+	if hidden := after.row - c.view.top - l.rows + 1; l.rows > 0 && hidden > 0 {
+		top := cell{row: c.view.top}
+
+		// The row with the cursor would be hidden too.
+		if hidden > before.row-top.row {
+			return c.redraw(l, append(c.without(c.pos, c.pos), symbol), c.pos, c.pos+1)
+		}
+
+		// Writing all rows again for each new one would make pasting a long text slow.
+		output = moveCursor(before, top) + fmt.Sprintf(deleteRows, hidden) +
+			moveCursor(top, cell{row: before.row - hidden, column: before.column})
+		c.view.top += hidden
+	}
+
+	c.typed.at = after
 	c.text = append(c.text, symbol)
 	c.pos++
 
 	if l.columns == 0 {
-		return string(symbol)
+		return output + string(symbol)
 	}
 
 	last := c.pos - 1
@@ -147,15 +256,15 @@ func (c *Content) appendSymbol(l layout, symbol rune) string {
 	switch {
 	case !isCombining(c.text, last):
 		if cellWidth(symbol) > 0 && c.typed.at.column == 0 {
-			return string(symbol) + wrapRow
+			return output + string(symbol) + wrapRow
 		}
 	case before.column == 0 || cellWidth(symbol) > 0:
 		// The cursor may already be in the row after the character that the symbol belongs to,
 		// and a terminal joins only the emoji that are written together.
-		return c.redraw(l, c.text, last, c.pos)
+		return output + c.redraw(l, c.text, last, c.pos)
 	}
 
-	return string(symbol)
+	return output + string(symbol)
 }
 
 // lineStart returns the position where the line that contains the given position starts.
@@ -189,7 +298,7 @@ func (c *Content) MovePositionLeft() string {
 		return ""
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, c.pos-1)
 	}
 
@@ -220,7 +329,7 @@ func (c *Content) MovePositionRight() string {
 		return ""
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, c.pos+1)
 	}
 
@@ -251,7 +360,7 @@ func (c *Content) MoveToNextWord() string {
 		return ""
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, pos)
 	}
 
@@ -310,7 +419,7 @@ func (c *Content) DeleteToPrevWord() string {
 		pos--
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.redraw(l, c.without(pos, c.pos), pos, pos)
 	}
 
@@ -340,7 +449,7 @@ func (c *Content) DeleteToNextWord() string {
 		pos++
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.redraw(l, c.without(c.pos, pos), c.pos, c.pos)
 	}
 
@@ -356,18 +465,24 @@ func (c *Content) DeleteToNextWord() string {
 // If the content is already empty and has no prompt, it returns an empty string.
 // The prompt is written again, because the fuzzy search erases it.
 func (c *Content) Clear() string {
-	if len(c.text) == 0 && c.prompt == "" {
-		return ""
+	l := c.layout()
+	output := ""
+
+	switch {
+	case len(c.text) == 0 && c.prompt == "":
+	case c.view.layout == l && l.fits(c.text):
+		output = c.MoveToEnd()
+
+		for range l.end(c.text).row {
+			output += LineClear + ReturnCarriage + LineUp
+		}
+
+		output += LineClear + ReturnCarriage + c.prompt
+	default:
+		output = c.moveToTop(l) + clearBelow + c.prompt
 	}
 
-	output := c.MoveToEnd()
-
-	for range c.layout().end(c.text).row {
-		output += LineClear + ReturnCarriage + LineUp
-	}
-
-	output += LineClear + ReturnCarriage + c.prompt
-
+	c.view = view{layout: l}
 	c.text = []rune{}
 	c.pos = 0
 	c.typed.isKnown = false
@@ -385,7 +500,7 @@ func (c *Content) MoveToRowStart() string {
 		return ""
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, c.lineStart(c.pos))
 	}
 
@@ -412,7 +527,7 @@ func (c *Content) MoveToRowEnd() string {
 		end++
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, end)
 	}
 
@@ -435,7 +550,7 @@ func (c *Content) RemovePrevSymbol() string {
 
 	// Without a line break, two plain lines may become one that is not.
 	l, text := c.layout(), c.without(c.pos-1, c.pos)
-	if !l.isPlain(c.text) || !l.isPlain(text) {
+	if !c.isPlain(l, c.text) || !c.isPlain(l, text) {
 		return c.redraw(l, text, c.pos-1, c.pos-1)
 	}
 
@@ -490,7 +605,7 @@ func (c *Content) RemoveNextSymbol() string {
 
 	// Without a line break, two plain lines may become one that is not.
 	l, text := c.layout(), c.without(c.pos, c.pos+1)
-	if !l.isPlain(c.text) || !l.isPlain(text) {
+	if !c.isPlain(l, c.text) || !c.isPlain(l, text) {
 		return c.redraw(l, text, c.pos, c.pos)
 	}
 
@@ -549,7 +664,7 @@ func (c *Content) InsertSymbol(symbol rune) string {
 	buffer = append(buffer, symbol)
 	buffer = append(buffer, c.text[c.pos:]...)
 
-	if !l.isPlain(buffer) {
+	if !c.isPlain(l, buffer) {
 		return c.redraw(l, buffer, c.pos, c.pos+1)
 	}
 
@@ -594,7 +709,7 @@ func (c *Content) MoveToEnd() string {
 		return ""
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, len(c.text))
 	}
 
@@ -684,7 +799,7 @@ func (c *Content) MoveToPosition(pos int) string {
 		pos = len(c.text)
 	}
 
-	if l := c.layout(); !l.isPlain(c.text) {
+	if l := c.layout(); !c.isPlain(l, c.text) {
 		return c.moveTo(l, pos)
 	}
 

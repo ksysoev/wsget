@@ -153,6 +153,8 @@ Messages that arrive while `ping` waits for its pong are printed after it. If th
 
 ## Request/Command Editor Mode Keyboard Shortcuts
 
+If the text takes more rows than the terminal has, the editor shows only the part around the cursor. Move the cursor to see the rest.
+
 ### General Navigation and Editing Shortcuts
 
 | Key/Combination | Action |
