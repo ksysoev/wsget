@@ -103,6 +103,17 @@ func TestConfig_Validate(t *testing.T) {
 			expectedErr: "domains are required",
 		},
 		{
+			name: "empty domain",
+			config: &config{
+				Version: "1",
+				Domains: []string{"example.com", ""},
+				Macro: map[string][]string{
+					"test": {"exit"},
+				},
+			},
+			expectedErr: "empty domain is not allowed",
+		},
+		{
 			name: "missing macro commands",
 			config: &config{
 				Version: "1",

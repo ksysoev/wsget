@@ -3,6 +3,7 @@ package macro
 import (
 	"fmt"
 	"io"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -58,7 +59,7 @@ func (c *config) CreateRepo() (*Repo, error) {
 }
 
 // validate ensures that the config structure is properly initialized and contains valid data.
-// It returns an error if the Version is unsupported, Domains are empty, or Macro commands are missing.
+// It returns an error if the Version is unsupported, Domains are empty or contain an empty string, or Macro commands are missing.
 func (c *config) validate() error {
 	if c.Version != "1" {
 		return fmt.Errorf("unsupported macro version: %s", c.Version)
@@ -66,6 +67,10 @@ func (c *config) validate() error {
 
 	if len(c.Domains) == 0 {
 		return fmt.Errorf("domains are required")
+	}
+
+	if slices.Contains(c.Domains, "") {
+		return fmt.Errorf("empty domain is not allowed")
 	}
 
 	if len(c.Macro) == 0 {
