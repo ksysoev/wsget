@@ -196,6 +196,9 @@ func NewCmdEdit() *CmdEdit {
 
 // Execute executes the CmdEdit and returns a core.Executer and an error.
 // It prompts the user to edit a command and returns the corresponding Command object.
+// If the text can't be turned into a command, it prints the text with the reason and returns no command
+// and no error, so a typo doesn't end the session.
+// It returns an error if command mode fails or the message can't be printed.
 func (c *CmdEdit) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
 	rawCmd, err := exCtx.CommandMode("")
 	if err != nil {
@@ -208,12 +211,11 @@ func (c *CmdEdit) Execute(exCtx core.ExecutionContext) (core.Executer, error) {
 
 	cmd, err := exCtx.CreateCommand(rawCmd)
 	if err != nil {
-		printErr := exCtx.Print(fmt.Sprintf("Invalid command: %s\n", rawCmd), color.FgRed)
-		if printErr != nil {
+		if printErr := exCtx.Print(fmt.Sprintf("Invalid command: %s (%s)\n", rawCmd, err), color.FgRed); printErr != nil {
 			return nil, fmt.Errorf("failed to print error message: %w", printErr)
 		}
 
-		return nil, fmt.Errorf("failed to create command: %w", err)
+		return nil, nil
 	}
 
 	return cmd, nil
