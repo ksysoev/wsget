@@ -209,8 +209,8 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return nil
 	})
 
-	// cliErr is written by the CLI goroutine and read only after eg.Wait returns.
-	var cliErr error
+	// cliErr and outputErr are written by the CLI goroutine and read only after eg.Wait returns.
+	var cliErr, outputErr error
 
 	eg.Go(func() error {
 		select {
@@ -229,10 +229,10 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		}
 
 		if outputFile != nil {
-			if err := truncateOutputFile(outputFile); err != nil {
+			if outputErr = truncateOutputFile(outputFile); outputErr != nil {
 				cliErr = core.ErrCommandsUnfinished
 
-				return err
+				return outputErr
 			}
 		}
 
@@ -249,6 +249,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		runErr:        runErr,
 		connErr:       connErr,
 		cliErr:        cliErr,
+		outputErr:     outputErr,
 		userCancelled: sessionCtx.Err() != nil,
 		queued:        args.request != "" || args.inputFile != "",
 	})
@@ -266,6 +267,8 @@ type sessionEnd struct {
 	connErr error
 	// cliErr is the error the CLI run ended with; it matches core.ErrCommandsUnfinished if the run never started.
 	cliErr error
+	// outputErr is the error of emptying the output file; the CLI run does not start after it.
+	outputErr error
 	// userCancelled tells that the caller cancelled the session, for example on a signal.
 	userCancelled bool
 	// queued tells that commands were queued by -r, -w or -i.
@@ -276,6 +279,8 @@ type sessionEnd struct {
 // It takes end of type sessionEnd, what is known about the finished session.
 // It returns nil if an exit command completed or the caller cancelled the session: both are the end that was
 // asked for, whatever the connection did at the same time.
+// If the output file could not be emptied, it returns that error even if the server closed the connection normally:
+// the file still holds the capture of an earlier run.
 // If the server closed the connection normally, it returns errUnfinished when commands queued by -r, -w or -i
 // did not finish, and the connection's error otherwise. A command that was writing when the server closed can
 // fail first, and its error would hide the normal close behind it.
@@ -283,6 +288,10 @@ type sessionEnd struct {
 func sessionError(end sessionEnd) error {
 	if errors.Is(end.cliErr, core.ErrExit) || end.userCancelled {
 		return nil
+	}
+
+	if end.outputErr != nil {
+		return end.outputErr
 	}
 
 	if errors.Is(end.connErr, ws.ErrNormalClosure) {

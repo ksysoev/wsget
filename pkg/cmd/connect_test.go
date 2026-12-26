@@ -906,6 +906,7 @@ func TestSessionError(t *testing.T) {
 	unfinished := fmt.Errorf("%w: %w", core.ErrCommandsUnfinished, cmdFailed)
 	runUnfinished := fmt.Errorf("CLI run failed: %w", unfinished)
 	runExit := fmt.Errorf("CLI run failed: %w", core.ErrExit)
+	notEmptied := errors.New("fail to truncate output file: input/output error")
 
 	tests := []struct {
 		want error
@@ -976,6 +977,20 @@ func TestSessionError(t *testing.T) {
 			name: "normal close before a run with nothing queued started",
 			end:  sessionEnd{runErr: normalClose, connErr: normalClose, cliErr: core.ErrCommandsUnfinished},
 			want: normalClose,
+		},
+		{
+			name: "output file not emptied beats a normal close with nothing queued",
+			end: sessionEnd{
+				runErr: normalClose, connErr: normalClose, cliErr: core.ErrCommandsUnfinished, outputErr: notEmptied,
+			},
+			want: notEmptied,
+		},
+		{
+			name: "output file not emptied beats a normal close with commands unfinished",
+			end: sessionEnd{
+				runErr: notEmptied, connErr: normalClose, cliErr: core.ErrCommandsUnfinished, outputErr: notEmptied, queued: true,
+			},
+			want: notEmptied,
 		},
 		{
 			name: "typed command fails before the normal close is reported",
