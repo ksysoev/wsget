@@ -1,0 +1,132 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+)
+
+// errCtrlC ends an operation that was running, or about to run, when Ctrl+C was pressed.
+// It wraps ErrExit: the session ends the way it was asked to.
+var errCtrlC = fmt.Errorf("interrupted by Ctrl+C: %w", ErrExit)
+
+// keyQueue keeps the pressed keys, in order, until the run loop or an editor takes them.
+// While an operation runs that takes no keys, Ctrl+C anywhere in the queue interrupts it.
+// The zero value is an empty queue, ready to use.
+type keyQueue struct {
+	// interrupt ends the running operation. It is nil while there is none.
+	interrupt func()
+	pending   []KeyEvent
+	mu        sync.Mutex
+	// delivering tells that a goroutine is handing over the pending keys.
+	delivering bool
+}
+
+// push adds event to the queue. If the event is Ctrl+C, it interrupts the running operation.
+// It returns true if the caller has to start delivering the keys, because nobody does it yet.
+func (q *keyQueue) push(event KeyEvent) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.pending = append(q.pending, event)
+
+	if event.Key == KeyCtrlC && q.interrupt != nil {
+		q.interrupt()
+	}
+
+	start := !q.delivering
+	q.delivering = true
+
+	return start
+}
+
+// deliver hands the pending keys over to out, in order, until none is left or done is closed.
+// A key leaves the queue before the next one is offered, so Ctrl+C that was taken never interrupts
+// an operation started by a later key.
+func (q *keyQueue) deliver(out chan<- KeyEvent, done <-chan struct{}) {
+	for event, ok := q.first(); ok; event, ok = q.next() {
+		select {
+		case out <- event:
+		case <-done:
+			return
+		}
+	}
+}
+
+// first returns the oldest pending key and leaves it in the queue. It returns false if there is none.
+func (q *keyQueue) first() (KeyEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return q.head()
+}
+
+// next removes the oldest pending key and returns the one after it, as first does.
+func (q *keyQueue) next() (KeyEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.pending = q.pending[1:]
+
+	return q.head()
+}
+
+// head returns the oldest pending key. If there is none, it ends the delivery and returns false.
+// The caller must hold the lock.
+func (q *keyQueue) head() (KeyEvent, bool) {
+	if len(q.pending) == 0 {
+		q.pending = nil
+		q.delivering = false
+
+		return KeyEvent{}, false
+	}
+
+	return q.pending[0], true
+}
+
+// onCtrlC sets the function that is called when Ctrl+C is pressed, or nil for none. It must not block.
+// If Ctrl+C is already pending, the function is called at once.
+func (q *keyQueue) onCtrlC(interrupt func()) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.interrupt = interrupt
+
+	if interrupt == nil {
+		return
+	}
+
+	for _, event := range q.pending {
+		if event.Key == KeyCtrlC {
+			interrupt()
+
+			return
+		}
+	}
+}
+
+// interruptible runs an operation that takes no keys, such as a wait, so that Ctrl+C ends it.
+// It takes ctx of type context.Context, the context of the session, and operation, which must return soon
+// after the context it gets is cancelled.
+// It returns errCtrlC, without running the operation, if Ctrl+C was pressed before it and not taken by
+// anyone yet, and also if the operation failed after Ctrl+C was pressed. In every other case it returns the
+// result of the operation: one that succeeded keeps its result, and the pending Ctrl+C ends what follows.
+func (c *CLI) interruptible(ctx context.Context, operation func(ctx context.Context) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	c.keys.onCtrlC(func() { cancel(errCtrlC) })
+	defer c.keys.onCtrlC(nil)
+
+	if errors.Is(context.Cause(ctx), errCtrlC) {
+		return errCtrlC
+	}
+
+	err := operation(ctx)
+	if err != nil && errors.Is(context.Cause(ctx), errCtrlC) {
+		return errCtrlC
+	}
+
+	return err
+}
