@@ -31,6 +31,9 @@ var ErrNormalClosure = fmt.Errorf("%w: normal closure", ErrConnectionClosed)
 // errInvalidHeader does not quote the header: any part of a malformed one can hold a secret.
 var errInvalidHeader = errors.New(`invalid header: it must look like "Name: value"`)
 
+// errMultilineHeader does not quote the header either, for the same reason.
+var errMultilineHeader = errors.New("invalid header: it must not contain a line break")
+
 type reader interface {
 	Read(p []byte) (n int, err error)
 }
@@ -58,7 +61,7 @@ type Options struct {
 // New initializes a new WebSocket connection configuration with specified URL and options.
 // It takes wsURL, a string representing the WebSocket URL, and opts, a pointer to Options with custom settings.
 // It returns a pointer to a Connection and possible error if the URL is empty, poorly formatted, has no host or
-// a scheme other than ws, wss, http and https, or if headers are invalid. The error never quotes the URL or a header, which can hold secrets.
+// a scheme other than ws, wss, http and https, or if headers are invalid. An empty header is ignored. The error never quotes the URL or a header, which can hold secrets.
 func New(wsURL string, opts *Options) (*Connection, error) {
 	if wsURL == "" {
 		return nil, errors.New("url is empty")
@@ -82,6 +85,16 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 	headers := make(http.Header)
 
 	for _, headerInput := range opts.Headers {
+		// Scripts can pass an optional header that is empty.
+		if headerInput == "" {
+			continue
+		}
+
+		// Checked before the spaces are trimmed, which would hide a line break at either end.
+		if strings.ContainsAny(headerInput, "\r\n") {
+			return nil, errMultilineHeader
+		}
+
 		header, value, found := strings.Cut(headerInput, ":")
 		header = strings.TrimSpace(header)
 

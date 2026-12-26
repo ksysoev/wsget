@@ -219,6 +219,35 @@ func TestNew_InvalidHeader(t *testing.T) {
 	}
 }
 
+func TestNew_MultilineHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+	}{
+		{name: "in the value", header: "Authorization: Bearer\nSECRET"},
+		{name: "carriage return", header: "Authorization: Bearer\rSECRET"},
+		{name: "second header", header: "Authorization: SECRET\r\nX-Other: 1"},
+		{name: "at the end", header: "Authorization: SECRET\n"},
+		{name: "in the name", header: "\nAuthorization: SECRET"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn, err := New("ws://localhost:8080", &Options{Headers: []string{"X-Valid: 1", tt.header}})
+
+			assert.Nil(t, conn)
+			assert.EqualError(t, err, "invalid header: it must not contain a line break")
+		})
+	}
+}
+
+func TestNew_EmptyHeaderIsIgnored(t *testing.T) {
+	conn, err := New("ws://localhost:8080", &Options{Headers: []string{"", "X-Valid: 1", ""}})
+
+	require.NoError(t, err)
+	assert.Equal(t, http.Header{"X-Valid": {"1"}}, conn.opts.HTTPHeader)
+}
+
 func TestNew_HeaderName(t *testing.T) {
 	const symbols = "X-1!#$%&'*+.^_`|~"
 

@@ -38,6 +38,21 @@ func TestHeaders_ReachServer(t *testing.T) {
 			want: map[string][]string{"X-Same": {"one", "two"}},
 		},
 		{
+			name: "commas and double quotes",
+			args: []string{"-H", `Authorization: Digest username="bob", response="x"`, "-H", "Cookie: a, b", "-H", "X-First: 1,X-Second: 2"},
+			want: map[string][]string{
+				"Authorization": {`Digest username="bob", response="x"`},
+				"Cookie":        {"a, b"},
+				"X-First":       {"1,X-Second: 2"},
+				"X-Second":      nil,
+			},
+		},
+		{
+			name: "empty header",
+			args: []string{"-H", "", "-H", "X-First: one"},
+			want: map[string][]string{"X-First": {"one"}},
+		},
+		{
 			name: "custom user agent",
 			args: []string{"-H", "User-Agent: custom/1.0"},
 			want: map[string][]string{"User-Agent": {"custom/1.0"}},
@@ -99,9 +114,12 @@ func TestConnect_KeepsHeaderSecretsOutOfErrors(t *testing.T) {
 	tests := []struct {
 		name   string
 		header string
+		reason string
 	}{
-		{name: "no colon", header: "Authorization Bearer SECRET"},
-		{name: "colon only in the credentials", header: "Authorization Basic SECRET:PASSWORD"},
+		{name: "no colon", header: "Authorization Bearer SECRET", reason: `it must look like "Name: value"`},
+		{name: "colon only in the credentials", header: "Authorization Basic SECRET:PASSWORD", reason: `it must look like "Name: value"`},
+		{name: "double quotes and no colon", header: `Authorization Digest username="SECRET", response="PASSWORD"`, reason: `it must look like "Name: value"`},
+		{name: "line break", header: "Authorization: SECRET\nPASSWORD", reason: "it must not contain a line break"},
 	}
 
 	for _, tt := range tests {
@@ -110,7 +128,7 @@ func TestConnect_KeepsHeaderSecretsOutOfErrors(t *testing.T) {
 
 			res := runWsget(t, srv.url, "-H", tt.header, "-r", "x")
 
-			assertFailure(t, res, `invalid header: it must look like "Name: value"`)
+			assertFailure(t, res, "invalid header: "+tt.reason)
 
 			for _, secret := range []string{"SECRET", "PASSWORD"} {
 				assert.NotContains(t, res.stdout+res.stderr, secret)
