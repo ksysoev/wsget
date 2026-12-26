@@ -653,7 +653,6 @@ func TestFuzzyPicker_Pick_Space(t *testing.T) {
 
 	mockHistory.On("FuzzySearch", "").Return([]history.FuzzyMatch{})
 	mockHistory.On("FuzzySearch", "a").Return([]history.FuzzyMatch{})
-	mockHistory.On("FuzzySearch", "a ").Return([]history.FuzzyMatch{})
 	mockHistory.On("FuzzySearch", "a b").Return([]history.FuzzyMatch{
 		{Request: "a b", Score: 100},
 	})
@@ -674,6 +673,34 @@ func TestFuzzyPicker_Pick_Space(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Equal(t, "a b", result)
+}
+
+func TestFuzzyPicker_Pick_SpacesAroundQueryDoNotHideMatches(t *testing.T) {
+	output := new(bytes.Buffer)
+	mockHistory := &MockHistoryRepo{}
+
+	mockHistory.On("FuzzySearch", "").Return([]history.FuzzyMatch{})
+	mockHistory.On("FuzzySearch", "a").Return([]history.FuzzyMatch{
+		{Request: "a", Score: 100},
+	})
+
+	picker := NewFuzzyPicker(output, mockHistory)
+	input := make(chan core.KeyEvent, 4)
+	picker.SetInput(input)
+
+	input <- core.KeyEvent{Key: core.KeySpace}
+
+	input <- core.KeyEvent{Rune: 'a'}
+
+	input <- core.KeyEvent{Key: core.KeySpace}
+
+	input <- core.KeyEvent{Key: core.KeyEnter}
+
+	result, err := picker.Pick(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, "a", result)
+	assert.Contains(t, output.String(), pickerPrompt+" a ")
 }
 
 func TestFuzzyPicker_CursorStaysAtEndOfQuery(t *testing.T) {
@@ -701,7 +728,7 @@ func TestFuzzyPicker_CursorStaysAtEndOfQuery(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			output := new(bytes.Buffer)
 			mockHistory := &MockHistoryRepo{}
-			mockHistory.On("FuzzySearch", tt.wantQuery).Return(matches)
+			mockHistory.On("FuzzySearch", strings.TrimSpace(tt.wantQuery)).Return(matches)
 
 			picker := NewFuzzyPicker(output, mockHistory)
 			state := &pickerState{query: tt.query, selectedIdx: tt.selectedIdx}
@@ -711,8 +738,9 @@ func TestFuzzyPicker_CursorStaysAtEndOfQuery(t *testing.T) {
 			assert.NoError(t, err)
 			assert.False(t, done)
 			assert.Equal(t, tt.wantQuery, state.query)
-			// The cursor goes up from the last match to the query line and then to the end of the query.
-			assert.True(t, strings.HasSuffix(output.String(), "\033[2A\r"+pickerPrompt+tt.wantQuery), "output: %q", output)
+			// The position after the query is saved before the selection is drawn and restored after it.
+			assert.Contains(t, output.String(), "\r"+pickerPrompt+tt.wantQuery+"\0337")
+			assert.True(t, strings.HasSuffix(output.String(), "\0338"), "output: %q", output)
 		})
 	}
 }

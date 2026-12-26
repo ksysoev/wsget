@@ -90,8 +90,9 @@ func TestHistory_FuzzySearchKeepsSpaces(t *testing.T) {
 	term.press(t, "get balance")
 	term.waitFor(t, "fuzzy> get balance")
 	term.waitFor(t, "> get balance")
-	// The only match is drawn once more as the selected one, and then the cursor goes back to the end of the query.
-	term.waitFor(t, "\x1b[1A\rfuzzy> get balance")
+	// The cursor position after the query is saved while the selected match is drawn, and then restored.
+	term.waitFor(t, "\rfuzzy> get balance\x1b7")
+	term.waitFor(t, "> get balance\x1b[0m\x1b8")
 
 	term.press(t, keyEnter)
 	term.waitFor(t, "\r\x1b[K\x1b[Jget balance")

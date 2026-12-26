@@ -114,7 +114,7 @@ func (fp *FuzzyPicker) handlePickerKey(e core.KeyEvent, state *pickerState) (res
 // handleEnter processes the Enter key to select the current item.
 func (fp *FuzzyPicker) handleEnter(state *pickerState) (result string, done bool, err error) {
 	_ = fp.clearPicker()
-	matches := fp.history.FuzzySearch(state.query)
+	matches := fp.search(state.query)
 
 	if len(matches) > 0 && state.selectedIdx < len(matches) {
 		return matches[state.selectedIdx].Request, true, nil
@@ -138,7 +138,7 @@ func (fp *FuzzyPicker) handleArrowUp(state *pickerState) (result string, done bo
 
 // handleArrowDown moves selection down in the list.
 func (fp *FuzzyPicker) handleArrowDown(state *pickerState) (result string, done bool, err error) {
-	matches := fp.history.FuzzySearch(state.query)
+	matches := fp.search(state.query)
 	maxIdx := len(matches) - 1
 
 	if maxIdx > maxDisplayLines-1 {
@@ -152,7 +152,7 @@ func (fp *FuzzyPicker) handleArrowDown(state *pickerState) (result string, done 
 			return "", true, err
 		}
 
-		if err := fp.highlightSelection(state, matches); err != nil {
+		if err := fp.highlightSelection(state.selectedIdx, matches); err != nil {
 			return "", true, err
 		}
 	}
@@ -204,20 +204,26 @@ func (fp *FuzzyPicker) handleCharInput(e core.KeyEvent, state *pickerState) (res
 	return "", false, nil
 }
 
+// search returns the requests that match query. Spaces around the query are ignored,
+// so a space typed after the last word of a request does not hide that request.
+func (fp *FuzzyPicker) search(query string) []history.FuzzyMatch {
+	return fp.history.FuzzySearch(strings.TrimSpace(query))
+}
+
 // updateDisplay performs a single fuzzy search and updates the display.
 func (fp *FuzzyPicker) updateDisplay(state *pickerState) error {
-	matches := fp.history.FuzzySearch(state.query)
+	matches := fp.search(state.query)
 
 	if err := fp.renderMatches(state.query, matches); err != nil {
 		return err
 	}
 
-	return fp.highlightSelection(state, matches)
+	return fp.highlightSelection(state.selectedIdx, matches)
 }
 
 // render displays the fuzzy picker interface with current query and matches.
 func (fp *FuzzyPicker) render(query string) error {
-	matches := fp.history.FuzzySearch(query)
+	matches := fp.search(query)
 	return fp.renderMatches(query, matches)
 }
 
@@ -262,10 +268,11 @@ func (fp *FuzzyPicker) renderMatches(query string, matches []history.FuzzyMatch)
 	return err
 }
 
-// highlightSelection updates the display to show the selected item and leaves the cursor at the end of the query.
-func (fp *FuzzyPicker) highlightSelection(state *pickerState, matches []history.FuzzyMatch) error {
-	// Move to first match line
-	output := "\r\033[1B\033[K"
+// highlightSelection updates the display to show the selected item.
+// The cursor must be at the end of the query, and it is there again afterwards.
+func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.FuzzyMatch) error {
+	// Save the cursor position and move to first match line
+	output := "\0337\r\033[1B\033[K"
 
 	displayCount := len(matches)
 	if displayCount > maxDisplayLines {
@@ -278,7 +285,7 @@ func (fp *FuzzyPicker) highlightSelection(state *pickerState, matches []history.
 		}
 
 		match := matches[i]
-		display := formatMatchLine(match, i == state.selectedIdx)
+		display := formatMatchLine(match, i == selectedIdx)
 		output += display
 
 		if i < displayCount-1 {
@@ -286,9 +293,8 @@ func (fp *FuzzyPicker) highlightSelection(state *pickerState, matches []history.
 		}
 	}
 
-	// Move cursor back to query line
-	output += fmt.Sprintf("\033[%dA", displayCount)
-	output += "\r" + pickerPrompt + state.query
+	// Move cursor back to the end of the query
+	output += "\0338"
 
 	_, err := fmt.Fprint(fp.output, output)
 
