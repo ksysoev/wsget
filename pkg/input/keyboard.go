@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
@@ -13,7 +14,13 @@ import (
 const (
 	KeyboardBufferSize = 10
 	ttyPath            = "/dev/tty"
+	// sequenceGap is how long the rest of a special key may take to arrive after its first part.
+	// A lone Esc is handled only after it, so it must be too short to notice.
+	sequenceGap = 50 * time.Millisecond
 )
+
+// errNotOpen is returned by Run if the keyboard was not opened before.
+var errNotOpen = errors.New("the keyboard is not open")
 
 // The codes that switch the arrow keys of a terminal: it sends "ESC O A" for Up in application mode
 // and "ESC [ A" in normal mode.
@@ -28,6 +35,8 @@ type KeyHandler interface {
 
 type Keyboard struct {
 	handler KeyHandler
+	// events are the keys that the library reads. It is nil until tryOpen succeeds.
+	events <-chan keyboard.KeyEvent
 	// applicationKeys tells that tryOpen turned application mode on, so Close has to turn it off.
 	applicationKeys bool
 }
@@ -57,34 +66,63 @@ func (k *Keyboard) tryOpen() error {
 		k.applicationKeys = true
 	}
 
-	if err := keyboard.Open(); err != nil {
+	// Run must not call GetKeys for the channel: on a busy machine the library does not notice in time that
+	// the keyboard is open and opens it again, which loses keys.
+	events, err := keyboard.GetKeys(KeyboardBufferSize)
+	if err != nil {
 		k.resetCursorKeys()
 
 		return err
 	}
 
+	k.events = events
+
 	return nil
 }
 
 // Run passes the keys to the handler until ctx is cancelled or reading fails. Call Open first.
+// A special key that arrives in parts is passed on as one key, so Esc waits for a moment for what may follow it.
 func (k *Keyboard) Run(ctx context.Context) error {
-	keysEvents, err := keyboard.GetKeys(KeyboardBufferSize)
-	if err != nil {
-		return err
+	if k.events == nil {
+		return errNotOpen
 	}
+
+	var (
+		joiner sequenceJoiner
+		// gap fires when the rest of a special key is late. It is nil while the joiner keeps nothing.
+		gap <-chan time.Time
+	)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case e := <-keysEvents:
+		case e := <-k.events:
 			if e.Err != nil {
 				return e.Err
 			}
 
-			event := core.KeyEvent{Key: core.Key(e.Key), Rune: e.Rune}
-			k.handler.OnKeyEvent(event)
+			k.handle(joiner.next(core.KeyEvent{Key: core.Key(e.Key), Rune: e.Rune}))
+
+			gap = nil
+			if joiner.pending() {
+				gap = time.After(sequenceGap)
+			}
+		case <-gap:
+			gap = nil
+
+			// On a busy machine the rest may have arrived although the time is over.
+			if len(k.events) == 0 {
+				k.handle(joiner.flush())
+			}
 		}
+	}
+}
+
+// handle passes events to the handler, in order.
+func (k *Keyboard) handle(events []core.KeyEvent) {
+	for _, event := range events {
+		k.handler.OnKeyEvent(event)
 	}
 }
 
@@ -118,7 +156,7 @@ func writeToTerminal(code string) error {
 	return errors.Join(err, tty.Close())
 }
 
-// openKeyboard calls open, which must read the description of the terminal the way keyboard.Open does.
+// openKeyboard calls open, which must read the description of the terminal the way keyboard.GetKeys does.
 // That function searches only the directory in TERMINFO if it is set, but the directory may lack the current terminal:
 // Ghostty, for example, sets it to a directory with only its own entries, and tmux inside it changes TERM.
 // So if open fails, it is called once more without TERMINFO, which makes it search the other standard directories.

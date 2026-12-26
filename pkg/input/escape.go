@@ -1,0 +1,107 @@
+package input
+
+import "github.com/ksysoev/wsget/pkg/core"
+
+// The characters after Esc that start the sequence of a special key, such as "ESC [ A" and "ESC O A" for Up.
+const (
+	csiStart = '['
+	ss3Start = 'O'
+)
+
+// sequenceKeys are the special keys by what a terminal sends for them after Esc.
+var sequenceKeys = map[string]core.Key{
+	"[A": core.KeyArrowUp, "OA": core.KeyArrowUp,
+	"[B": core.KeyArrowDown, "OB": core.KeyArrowDown,
+	"[C": core.KeyArrowRight, "OC": core.KeyArrowRight,
+	"[D": core.KeyArrowLeft, "OD": core.KeyArrowLeft,
+	"[H": core.KeyHome, "OH": core.KeyHome, "[1~": core.KeyHome, "[7~": core.KeyHome,
+	"[F": core.KeyEnd, "OF": core.KeyEnd, "[4~": core.KeyEnd, "[8~": core.KeyEnd,
+	"[3~": core.KeyDelete,
+}
+
+// sequenceJoiner puts together the special keys that the keyboard library read in parts.
+// A terminal sends several bytes for such a key, and they may arrive one by one. The library does not wait for
+// the rest: if it reads "ESC O" and then "B", it reports Esc with the rune O and the rune B, not the Down key.
+// The zero value is ready to use.
+type sequenceJoiner struct {
+	// held are the events that may be the start of a special key.
+	held []core.KeyEvent
+}
+
+// next takes an event from the library and returns the events that are complete, in order. It returns none
+// if the event may be a part of a special key: then pending returns true until the rest arrives or flush is called.
+func (j *sequenceJoiner) next(event core.KeyEvent) []core.KeyEvent {
+	if !j.pending() {
+		if !startsSequence(event) {
+			return []core.KeyEvent{event}
+		}
+
+		j.held = append(j.held, event)
+
+		return nil
+	}
+
+	// Only characters continue a sequence.
+	if event.Key != 0 || event.Rune == 0 {
+		return append(j.flush(), j.next(event)...)
+	}
+
+	j.held = append(j.held, event)
+
+	sequence := j.sequence()
+	if isPartial(sequence) {
+		return nil
+	}
+
+	j.held = nil
+
+	if key, ok := sequenceKeys[string(sequence)]; ok {
+		return []core.KeyEvent{{Key: key}}
+	}
+
+	// The library reports the same for Alt with a character, and for an unknown sequence that it read at once.
+	return []core.KeyEvent{{Key: core.KeyEsc, Rune: sequence[0]}}
+}
+
+// pending tells whether next keeps events that may be the start of a special key.
+func (j *sequenceJoiner) pending() bool {
+	return len(j.held) > 0
+}
+
+// flush returns the kept events as they are: what followed them, if anything, does not belong to the same key.
+func (j *sequenceJoiner) flush() []core.KeyEvent {
+	events := j.held
+	j.held = nil
+
+	return events
+}
+
+// sequence returns the characters of the kept events, without the Esc they start with.
+func (j *sequenceJoiner) sequence() []rune {
+	var sequence []rune
+
+	for _, event := range j.held {
+		if event.Rune != 0 {
+			sequence = append(sequence, event.Rune)
+		}
+	}
+
+	return sequence
+}
+
+// startsSequence tells whether more characters may follow event as a part of the same key.
+func startsSequence(event core.KeyEvent) bool {
+	return event.Key == core.KeyEsc && (event.Rune == 0 || event.Rune == csiStart || event.Rune == ss3Start)
+}
+
+// isPartial tells whether sequence, the characters after Esc, needs more of them to be a key.
+func isPartial(sequence []rune) bool {
+	last := sequence[len(sequence)-1]
+
+	if len(sequence) == 1 {
+		return last == csiStart || last == ss3Start
+	}
+
+	// Digits, and the punctuation next to them in ASCII, are the parameters of a key. Anything else ends it.
+	return sequence[0] == csiStart && last >= '0' && last <= '?'
+}
