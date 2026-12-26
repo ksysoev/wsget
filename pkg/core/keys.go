@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -93,17 +94,22 @@ func (q *keyQueue) onCtrlC(interrupt func()) {
 
 	q.interrupt = interrupt
 
-	if interrupt == nil {
-		return
+	if interrupt != nil && q.containsCtrlC() {
+		interrupt()
 	}
+}
 
-	for _, event := range q.pending {
-		if event.Key == KeyCtrlC {
-			interrupt()
+// hasCtrlC reports whether Ctrl+C was pressed and not taken by anyone yet.
+func (q *keyQueue) hasCtrlC() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 
-			return
-		}
-	}
+	return q.containsCtrlC()
+}
+
+// containsCtrlC is hasCtrlC for a caller that holds the lock.
+func (q *keyQueue) containsCtrlC() bool {
+	return slices.ContainsFunc(q.pending, func(event KeyEvent) bool { return event.Key == KeyCtrlC })
 }
 
 // interruptible runs an operation that takes no keys, such as a wait, so that Ctrl+C ends it.

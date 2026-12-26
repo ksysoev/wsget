@@ -221,3 +221,39 @@ func TestCLI_Run_CtrlCSkipsFollowingCommands(t *testing.T) {
 	require.ErrorIs(t, err, ErrExit)
 	assert.NotErrorIs(t, err, ErrCommandsUnfinished)
 }
+
+func TestCLI_Run_CtrlCThatClosesConnectionIsExit(t *testing.T) {
+	send := executerFunc(func(exCtx ExecutionContext) (Executer, error) { return nil, exCtx.SendRequest("hello") })
+	wait := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+		_, err := exCtx.WaitForResponse(0)
+
+		return nil, err
+	})
+
+	tests := []struct {
+		name     string
+		commands []Executer
+	}{
+		{name: "after the last command", commands: []Executer{send}},
+		{name: "before another command", commands: []Executer{send, wait}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli, wsConn, _ := newPingCLI(t)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			// The send completes, but Ctrl+C still closes the connection, which cancels the session.
+			wsConn.EXPECT().Send(mock.Anything, "hello").RunAndReturn(func(context.Context, string) error {
+				cli.OnKeyEvent(ctrlC)
+				cancel()
+
+				return nil
+			})
+
+			assert.ErrorIs(t, cli.Run(ctx, RunOptions{Commands: tt.commands}), ErrExit)
+		})
+	}
+}

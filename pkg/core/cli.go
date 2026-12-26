@@ -227,6 +227,13 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	exCtx := newExecutionContext(ctx, c, opts.OutputFile)
 
 	err := c.run(ctx, exCtx, opts.Commands)
+
+	// Ctrl+C that arrives just as a send completes can still close the connection, which cancels ctx. The user
+	// ended the session then, not the connection.
+	if ctx.Err() != nil && c.keys.hasCtrlC() {
+		return errCtrlC
+	}
+
 	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrInterrupted) {
 		c.flushHeld(exCtx)
 	}
