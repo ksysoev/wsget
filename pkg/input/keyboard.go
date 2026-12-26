@@ -17,6 +17,9 @@ const (
 	// sequenceGap is how long the rest of a special key may take to arrive after its first part.
 	// A lone Esc is handled only after it, so it must be too short to notice.
 	sequenceGap = 50 * time.Millisecond
+	// closeAttempts is how often Close asks the library to close the keyboard. A failed attempt takes a millisecond,
+	// so Close gives up after about a second. On a busy machine a few attempts are enough.
+	closeAttempts = 1000
 )
 
 // errNotOpen is returned by Run if the keyboard was not opened before.
@@ -127,10 +130,41 @@ func (k *Keyboard) handle(events []core.KeyEvent) {
 }
 
 // Close stops reading the keyboard and gives the terminal its previous settings back.
+// Call it after Run has returned: it drops the keys that are left.
 func (k *Keyboard) Close() {
-	_ = keyboard.Close()
+	if k.events != nil {
+		closeKeyboard(keyboard.Close, k.events)
+	}
 
 	k.resetCursorKeys()
+}
+
+// closeKeyboard calls closeLibrary until events is closed, which the library does once it has restored the terminal.
+// The result of closeLibrary does not tell that: on a busy machine the library does not notice in time that
+// the keyboard is open, and returns no error although it closed nothing.
+// It gives up after closeAttempts calls, so that a library that never closes the keyboard cannot stop the exit.
+func closeKeyboard(closeLibrary func() error, events <-chan keyboard.KeyEvent) {
+	for range closeAttempts {
+		_ = closeLibrary()
+
+		if drained(events) {
+			return
+		}
+	}
+}
+
+// drained drops the keys that wait in events and reports whether events is closed.
+func drained(events <-chan keyboard.KeyEvent) bool {
+	for {
+		select {
+		case _, ok := <-events:
+			if !ok {
+				return true
+			}
+		default:
+			return false
+		}
+	}
 }
 
 // resetCursorKeys turns application mode for the arrow keys off if tryOpen turned it on.
