@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -31,6 +32,12 @@ const (
 // ErrNotPrivate is returned when a macro file was downloaded and saved, but other users may still have access to it.
 var ErrNotPrivate = errors.New("macro file is saved, but its permissions cannot be restricted to its owner")
 
+// errInvalidURL is returned instead of the parser's error, which quotes the URL and with it any secrets in it.
+var errInvalidURL = errors.New("invalid URL: it must look like https://example.com/macro.yaml, with special characters percent-encoded")
+
+// errInvalidRedirect replaces the HTTP client's error for a redirect address it cannot parse, which quotes that address.
+var errInvalidRedirect = errors.New("server redirected to an invalid URL")
+
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
 // It takes ctx of type context.Context, path of type string and rawURL of type string as inputs.
 // The download stops when ctx is cancelled or when it takes longer than 30 seconds.
@@ -40,6 +47,7 @@ var ErrNotPrivate = errors.New("macro file is saved, but its permissions cannot 
 // and the returned error wraps ErrNotPrivate.
 // It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, the macro version is unsupported,
 // or another macro file in the same directory already defines one of the macros for the same domain. Nothing is saved then.
+// Its errors show a URL only without credentials, query string and fragment, because these can hold secrets.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
 func Download(ctx context.Context, path, rawURL string) error {
 	return download(ctx, path, rawURL, downloadTimeout)
@@ -58,8 +66,8 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, http.NoBody)
-	if err != nil {
-		return fmt.Errorf("fail to download macro: %w", err)
+	if err != nil || !isHTTPURL(req.URL) {
+		return fmt.Errorf("fail to download macro: %w", errInvalidURL)
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -171,7 +179,14 @@ func loadReplaced(path string) *Repo {
 	return repo
 }
 
-// sourceURL returns the address to record as the source of a macro file downloaded from u.
+// isHTTPURL reports whether u is an http or https address with a host.
+// Other addresses cannot be downloaded, and their secrets can end up in any part: the token
+// of "token:x@example.com" is parsed as the scheme.
+func isHTTPURL(u *url.URL) bool {
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// sourceURL returns the address to show for u, and to record as the source of a macro file downloaded from it.
 // It keeps only the scheme, host and path: credentials, the query string and the fragment can hold secrets.
 func sourceURL(u *url.URL) string {
 	source := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
@@ -245,7 +260,7 @@ func newTooLargeError() error {
 // timeout of type time.Duration, that limit, and err, the failure itself.
 // It must not be used for a failure to parse or validate the file: those are not caused by the contexts.
 // It returns an error that wraps ctx's error when the caller's context is done, context.DeadlineExceeded
-// when only the time limit expired, and err otherwise.
+// when only the time limit expired, and err without the secrets of its URL otherwise.
 func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("fail to download macro: %w", ctxErr)
@@ -255,5 +270,29 @@ func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, err error
 		return fmt.Errorf("fail to download macro: timed out after %s: %w", timeout, context.DeadlineExceeded)
 	}
 
-	return fmt.Errorf("fail to download macro: %w", err)
+	return fmt.Errorf("fail to download macro: %w", redactURLError(err))
+}
+
+// redactURLError removes the secrets of the URL from err, a failure of the HTTP client.
+// The client masks only the password in the URL of its errors. That URL is the one that failed,
+// which after a redirect is not the one the user gave.
+// It returns err unchanged if it is not a *url.Error, and otherwise a copy that keeps the cause.
+func redactURLError(err error) error {
+	urlErr, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+
+	redacted := &url.Error{Op: urlErr.Op, Err: urlErr.Err}
+
+	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		redacted.URL = sourceURL(u)
+	}
+
+	// The client has no error type for this failure, so only its text tells it apart.
+	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
+		redacted.Err = errInvalidRedirect
+	}
+
+	return redacted
 }

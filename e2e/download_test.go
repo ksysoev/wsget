@@ -125,6 +125,44 @@ func TestDownload_KeepsURLSecretsPrivate(t *testing.T) {
 	assert.NotContains(t, string(saved), "SECRET")
 }
 
+func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
+	// Nothing listens on this address, so it refuses connections.
+	const refused = "127.0.0.1:1"
+
+	tests := []struct {
+		name   string
+		url    string
+		reason string
+	}{
+		{
+			name:   "refused connection",
+			url:    "http://alice:PASSWORD@" + refused + "/greet.yaml?token=SECRET",
+			reason: `Get "http://` + refused + `/greet.yaml": dial tcp ` + refused + `: `,
+		},
+		{
+			name:   "malformed address",
+			url:    "http://alice:PASSWORD/1@" + refused + "/greet.yaml?token=SECRET",
+			reason: "invalid URL",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configDir := t.TempDir()
+
+			res := runWsgetIn(t, configDir, "download", tt.url)
+
+			assertFailure(t, res, tt.reason)
+
+			for _, secret := range []string{"alice", "PASSWORD", "SECRET"} {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+
+			assertNoFiles(t, configDir)
+		})
+	}
+}
+
 func TestDownload_RejectsFile(t *testing.T) {
 	// Every file but the ones with invalid YAML and a null document is a valid macro file apart from the reason it is rejected for.
 	valid := macroFile(serverDomain, "greet", "send hello")
