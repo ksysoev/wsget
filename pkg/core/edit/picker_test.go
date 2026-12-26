@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 )
 
 func TestNewFuzzyPicker(t *testing.T) {
@@ -196,7 +199,7 @@ func TestFuzzyPicker_FormatMatchLine_UTF8Truncation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			match := history.FuzzyMatch{Request: tt.request}
-			result := formatMatchLine(match, tt.isSelected)
+			result := formatMatchLine(match, tt.isSelected, math.MaxInt)
 
 			// Should not panic on multi-byte characters
 			assert.NotEmpty(t, result)
@@ -457,7 +460,7 @@ func TestFuzzyPicker_FormatMatchLine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := formatMatchLine(tt.match, tt.isSelected)
+			result := formatMatchLine(tt.match, tt.isSelected, math.MaxInt)
 			assert.Contains(t, result, tt.expected)
 		})
 	}
@@ -774,4 +777,118 @@ func TestFuzzyPicker_NoMatchesLineStays(t *testing.T) {
 			assert.True(t, strings.HasSuffix(output.String(), want), "output: %q", output)
 		})
 	}
+}
+
+func TestFuzzyPicker_LinesFitInTerminalRow(t *testing.T) {
+	longMatches := make([]history.FuzzyMatch, maxDisplayLines+5)
+	for i := range longMatches {
+		longMatches[i] = history.FuzzyMatch{Request: strings.Repeat("long request ", 10)}
+	}
+
+	longQuery := strings.Repeat("0123456789", 5)
+
+	tests := []struct {
+		name      string
+		query     string
+		wantQuery string
+		matches   []history.FuzzyMatch
+		key       core.KeyEvent
+		width     int
+	}{
+		{
+			name:      "query one column too long",
+			query:     "01234567890123456789012345678901",
+			key:       core.KeyEvent{Rune: '2'},
+			width:     40,
+			wantQuery: "fuzzy> ...45678901234567890123456789012",
+		},
+		{
+			name:      "query that just fits",
+			query:     "0123456789012345678901234567890",
+			key:       core.KeyEvent{Rune: '1'},
+			width:     40,
+			wantQuery: "fuzzy> 01234567890123456789012345678901",
+		},
+		{
+			name:      "long matches",
+			query:     "lon",
+			matches:   longMatches,
+			key:       core.KeyEvent{Rune: 'g'},
+			width:     40,
+			wantQuery: "fuzzy> long",
+		},
+		{
+			name:      "arrow down",
+			query:     longQuery,
+			matches:   longMatches,
+			key:       core.KeyEvent{Key: core.KeyArrowDown},
+			width:     40,
+			wantQuery: "fuzzy> ...12345678901234567890123456789",
+		},
+		{
+			name:      "wide characters and tabs",
+			query:     "你",
+			matches:   []history.FuzzyMatch{{Request: strings.Repeat("你好🎉", 20)}, {Request: strings.Repeat("\ta", 30)}},
+			key:       core.KeyEvent{Rune: '好'},
+			width:     40,
+			wantQuery: "fuzzy> 你好",
+		},
+		{
+			name:      "terminal narrower than the prompt",
+			query:     longQuery,
+			matches:   longMatches,
+			key:       core.KeyEvent{Key: core.KeyArrowDown},
+			width:     7,
+			wantQuery: "...789",
+		},
+		{
+			name:      "no matches in a narrow terminal",
+			query:     "ab",
+			key:       core.KeyEvent{Rune: 'c'},
+			width:     5,
+			wantQuery: "abc",
+		},
+	}
+
+	codes := regexp.MustCompile(`\x1b(\[[0-9;]*[A-Za-z]|[78])`)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := new(bytes.Buffer)
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", mock.Anything).Return(tt.matches)
+
+			picker := NewFuzzyPicker(output, mockHistory)
+			picker.width = func() int { return tt.width }
+
+			_, done, err := picker.handlePickerKey(tt.key, &pickerState{query: tt.query})
+
+			assert.NoError(t, err)
+			assert.False(t, done)
+			assert.Contains(t, output.String(), "A\r"+tt.wantQuery)
+			assert.NotContains(t, output.String(), "\t")
+
+			lines := strings.FieldsFunc(codes.ReplaceAllString(output.String(), ""), func(r rune) bool {
+				return r == '\n' || r == '\r'
+			})
+			for _, line := range lines {
+				assert.Less(t, textWidth([]rune(line)), tt.width, "line: %q", line)
+			}
+		})
+	}
+}
+
+func TestFuzzyPicker_UnknownWidthKeepsLongLines(t *testing.T) {
+	query := strings.Repeat("a", 200)
+	request := strings.Repeat("b", 100)
+
+	output := new(bytes.Buffer)
+	mockHistory := &MockHistoryRepo{}
+	mockHistory.On("FuzzySearch", query).Return([]history.FuzzyMatch{{Request: request}})
+
+	picker := NewFuzzyPicker(output, mockHistory)
+
+	assert.NoError(t, picker.updateDisplay(&pickerState{query: query}))
+	assert.Contains(t, output.String(), pickerPrompt+query+"\n")
+	assert.Contains(t, output.String(), "> "+request+"\033[0m")
 }

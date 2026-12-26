@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,6 +123,35 @@ func TestHistory_FuzzySearchShowsNoMatches(t *testing.T) {
 
 	term.quit(t, keyCtrlC)
 	assert.Empty(t, srv.messages())
+}
+
+func TestHistory_FuzzySearchFitsInTerminalRow(t *testing.T) {
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+	request := "subscribe trades and orders of every market"
+
+	saveRequests(t, configDir, request)
+
+	term := startEditorIn(t, configDir, srv.url)
+	require.NoError(t, pty.Setsize(term.tty, &pty.Winsize{Rows: 24, Cols: 40}))
+
+	term.press(t, keyCtrlR)
+	term.waitFor(t, "fuzzy> ")
+	term.press(t, request)
+
+	// Both lines leave the last column free, so the picker is one row for the query and one for the match.
+	// The query shows its end, where the cursor is.
+	query := "fuzzy> ..." + request[len(request)-29:]
+	term.waitFor(t, query+"\r\n\x1b[7m> subscribe trades and orders of eve...\x1b[0m\r\n\x1b[2A\r"+query+"\x1b7")
+
+	// The whole request is selected, not only the part on the screen.
+	term.press(t, keyEnter)
+	term.waitFor(t, "\r\x1b[K\x1b[J"+request)
+	term.pressEnter(t)
+	term.waitForReply(t, request)
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text(request)}, srv.messages())
 }
 
 func TestHistory_TabCompletesWord(t *testing.T) {
