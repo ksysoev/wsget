@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -89,6 +90,33 @@ func TestControls_VerboseResponse(t *testing.T) {
 	assert.Equal(t, 1, res.exitCode)
 	assert.Contains(t, res.stdout, "< HTTP/1.1 403 No"+clearScreen+"\n")
 	assert.Contains(t, res.stdout, "< X-Note: a\u009b2J\n")
+}
+
+func TestControls_EscapedInEditor(t *testing.T) {
+	const raw = "a" + clearScreen + "b\u009b2Jc"
+
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	writeMacro(t, configDir, "draft.yaml", macroFile(serverDomain, "draft", `"edit a\e[2Jb\u009b2Jc"`))
+
+	term := startEditorIn(t, configDir, srv.url)
+	term.leaveEditor(t)
+	term.open(t, keyColon, commandPrompt)
+	term.submit(t, "draft")
+	term.waitFor(t, `a\u001b[2Jb\u009b2Jc`)
+
+	// One key goes over the whole escape: to the "c" and over "J", "2" and U+009B.
+	term.press(t, strings.Repeat("\x1b[D", 4))
+	term.waitFor(t, "\r\x1b[11C")
+
+	term.pressEnter(t)
+	term.waitForReply(t, `a\u001b[2Jb\u009b2Jc`)
+	term.quit(t, keyEsc)
+
+	assert.Equal(t, []message{text(raw)}, srv.messages())
+	assert.NotContains(t, term.stdout.String(), clearScreen)
+	assert.NotContains(t, term.stdout.String(), "\u009b")
 }
 
 // rawResponse starts an HTTP server that answers every request with response, byte for byte, and returns its

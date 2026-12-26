@@ -1,8 +1,10 @@
 package edit
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -329,5 +331,52 @@ func TestBinaryEditorCloseHook(t *testing.T) {
 				assert.Equal(t, tt.expectedOutput, builder.String())
 			}
 		})
+	}
+}
+
+func TestMultiMode_EditorsEscapeControlCharacters(t *testing.T) {
+	const raw = "a\x1b[2J\u009bb"
+
+	editors := []struct {
+		edit func(m *MultiMode, ctx context.Context, initBuffer string) (string, error)
+		name string
+	}{
+		{name: "request", edit: (*MultiMode).Edit},
+		{name: "command", edit: (*MultiMode).CommandMode},
+		{name: "binary", edit: (*MultiMode).BinaryEdit},
+	}
+
+	for _, tt := range editors {
+		for _, isFromHistory := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/from history %t", tt.name, isFromHistory), func(t *testing.T) {
+				history := NewMockHistoryRepo(t)
+				history.EXPECT().ResetPosition()
+				history.EXPECT().AddRequest(raw)
+
+				keyStream := make(chan core.KeyEvent, 2)
+				initial := raw
+
+				if isFromHistory {
+					history.EXPECT().PrevRequest().Return(raw)
+
+					initial = ""
+
+					keyStream <- core.KeyEvent{Key: core.KeyArrowUp}
+				}
+
+				keyStream <- core.KeyEvent{Key: core.KeyCtrlS}
+
+				output := new(bytes.Buffer)
+				multiMode := NewMultiMode(output, history, history, history)
+				multiMode.SetInput(keyStream)
+
+				result, err := tt.edit(multiMode, context.Background(), initial)
+				assert.NoError(t, err)
+				assert.Equal(t, raw, result)
+				assert.Contains(t, output.String(), `a\u001b[2J\u009bb`)
+				assert.NotContains(t, output.String(), "\x1b[2J")
+				assert.NotContains(t, output.String(), "\u009b")
+			})
+		}
 	}
 }

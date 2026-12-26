@@ -232,7 +232,11 @@ func visibleMatches(total, rows int) (shown int, isCounted bool) {
 
 // formatQueryLine returns the prompt and the query. If they take more than columns, only the end of the query is shown,
 // where the cursor is. The prompt is left out if there is no room for the query after it.
+// Control characters in the query are shown as escapes.
 func formatQueryLine(query string, columns int) string {
+	runes := []rune(query)
+	query = string(shown(runes, 0, len(runes)))
+
 	if columns <= len(pickerPrompt) {
 		return cutStart(query, columns)
 	}
