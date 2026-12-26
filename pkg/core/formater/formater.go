@@ -2,7 +2,10 @@ package formater
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/ksysoev/wsget/pkg/core"
 )
@@ -100,7 +103,7 @@ func isRequest(msgType core.MessageType) (bool, error) {
 }
 
 // isBinary reports whether the data of a message of the given type is base64 text.
-// Such text can happen to be valid JSON, and formatting it as JSON would change the bytes it stands for.
+// Such text can happen to be valid JSON, but it stands for bytes and must not be formatted as JSON.
 // The switch has no default branch for the same reason as the one in isRequest.
 func isBinary(msgType core.MessageType) bool {
 	switch msgType {
@@ -114,13 +117,22 @@ func isBinary(msgType core.MessageType) bool {
 }
 
 // parseJSON parses the given string as JSON and returns the parsed object.
-// If the string is not a valid JSON, it returns false as the second value.
+// Numbers are returned as json.Number, which keeps them as they are written in the message:
+// float64 would change the digits of large ones.
+// If the string is not exactly one valid JSON value, it returns false as the second value.
 func (f *Format) parseJSON(data string) (any, bool) {
+	decoder := json.NewDecoder(strings.NewReader(data))
+	decoder.UseNumber()
+
 	var obj any
 
-	err := json.Unmarshal([]byte(data), &obj)
-	if err != nil {
-		return obj, false
+	if err := decoder.Decode(&obj); err != nil {
+		return nil, false
+	}
+
+	// Decode stops after the first value, so anything but the end of the data here is not valid JSON.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
 	}
 
 	return obj, true

@@ -1,8 +1,10 @@
 package formater
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/fatih/color"
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/stretchr/testify/assert"
 )
@@ -105,8 +107,8 @@ func TestFormat_JSONLookingData(t *testing.T) {
 			wantMessage: "12345678901234567890",
 			wantFile:    "12345678901234567890",
 		},
-		{name: "text response", msgType: core.Response, data: "1e10", wantMessage: "10000000000", wantFile: "10000000000"},
-		{name: "text request", msgType: core.Request, data: "1e10", wantMessage: "10000000000", wantFile: "10000000000"},
+		{name: "text response", msgType: core.Response, data: "1e10", wantMessage: "1e10", wantFile: "1e10"},
+		{name: "text request", msgType: core.Request, data: "1e10", wantMessage: "1e10", wantFile: "1e10"},
 	}
 
 	for _, tt := range tests {
@@ -120,6 +122,76 @@ func TestFormat_JSONLookingData(t *testing.T) {
 			assert.Equal(t, tt.wantFile, file)
 		})
 	}
+}
+
+// The text of a binary message is the same in both formats, so only the colour shows which one was used.
+func TestFormat_BinaryNotColouredAsJSON(t *testing.T) {
+	noColor := color.NoColor
+	color.NoColor = false
+
+	t.Cleanup(func() { color.NoColor = noColor })
+
+	formater := NewFormat()
+
+	request, err := formater.FormatMessage(core.RequestBinary, "1e10")
+	assert.NoError(t, err)
+	assert.Equal(t, color.MagentaString("1e10"), request)
+
+	response, err := formater.FormatMessage(core.ResponseBinary, "1e10")
+	assert.NoError(t, err)
+	assert.Equal(t, color.CyanString("1e10"), response)
+}
+
+func TestFormat_KeepsNumbers(t *testing.T) {
+	formater := NewFormat()
+
+	numbers := []string{
+		"0",
+		"-0",
+		"200",
+		"1.0",
+		"1e10",
+		"10000000000000001",
+		"12345678901234567890",
+		"-12345678901234567890",
+		"0.12345678901234567890",
+		"1e400",
+	}
+
+	for _, number := range numbers {
+		t.Run(number, func(t *testing.T) {
+			for _, msgType := range []core.MessageType{core.Request, core.Response} {
+				data := `{"list":[` + number + `],"n":` + number + `}`
+
+				message, err := formater.FormatMessage(msgType, data)
+				assert.NoError(t, err)
+				assert.Equal(t, "{\n  \"list\": [\n    "+number+"\n  ],\n  \"n\": "+number+"\n}", message)
+
+				file, err := formater.FormatForFile(msgType, data)
+				assert.NoError(t, err)
+				assert.Equal(t, data, file)
+			}
+		})
+	}
+}
+
+func TestFormat_TextAfterJSONValue(t *testing.T) {
+	formater := NewFormat()
+
+	for _, data := range []string{`{"b": 1, "a": 2} {"c": 3}`, `{"b": 1, "a": 2} text`, `{"b": 1, "a": 2}}`, "[1, 2],", ""} {
+		t.Run(data, func(t *testing.T) {
+			message, err := formater.FormatMessage(core.Response, data)
+			assert.NoError(t, err)
+			assert.Equal(t, data, message)
+
+			file, err := formater.FormatForFile(core.Response, data)
+			assert.NoError(t, err)
+			assert.Equal(t, data, file)
+		})
+	}
+
+	_, ok := formater.parseJSON("{\"a\": 1} \r\n\t")
+	assert.True(t, ok, "whitespace after the value is valid JSON")
 }
 
 func TestFormat_formatTextMessage(t *testing.T) {
@@ -242,7 +314,7 @@ func TestFormat_parseJSON(t *testing.T) {
 	}
 
 	expectedValidJSON := map[string]interface{}{
-		"status": 200.0,
+		"status": json.Number("200"),
 		"body":   "Hello, world!",
 	}
 

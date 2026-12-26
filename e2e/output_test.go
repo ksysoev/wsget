@@ -89,6 +89,28 @@ func TestBinaryMessage_KeptWhenBase64LooksLikeJSON(t *testing.T) {
 	assert.Equal(t, "1e10\n\n1e10\n\n", string(content))
 }
 
+func TestJSONMessage_KeepsLargeNumbers(t *testing.T) {
+	srv := startServer(t, echo)
+	path := filepath.Join(t.TempDir(), "output.txt")
+
+	// Neither number can be held by a float64.
+	const msg = `{"id":12345678901234567890,"n":10000000000000001}`
+
+	script := writeScript(t, "send "+msg, "wait 5", "exit")
+
+	res := runWsget(t, srv.url, "-i", script, "-o", path)
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Equal(t, []message{text(msg)}, srv.messages())
+
+	const printed = "{\n  \"id\": 12345678901234567890,\n  \"n\": 10000000000000001\n}\n"
+	assert.Equal(t, "->\n"+printed+"<-\n"+printed, res.stdout)
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, msg+"\n\n"+msg+"\n\n", string(content))
+}
+
 func TestOutputFile_KeptWhenConnectionFails(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)
