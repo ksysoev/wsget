@@ -1294,6 +1294,73 @@ func TestSaveHistory(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(out, "\n"), "expected exactly one warning line")
 		assert.True(t, strings.HasSuffix(out, "\n"))
 	})
+
+	t.Run("UnreadableFile", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("permission bits do not control access on Windows")
+		}
+
+		if os.Geteuid() == 0 {
+			t.Skip("file permissions do not stop root from reading")
+		}
+
+		const content = "#wsget-history:v2\nold\n"
+
+		fileName := filepath.Join(t.TempDir(), "history")
+		require.NoError(t, os.WriteFile(fileName, []byte(content), 0o600))
+
+		h, err := history.LoadFromFile(fileName)
+		require.NoError(t, err)
+
+		h.AddRequest("request1")
+
+		// The file can still be written, but it cannot be read again to merge the new request into it.
+		require.NoError(t, os.Chmod(fileName, 0o200))
+
+		var stderr bytes.Buffer
+
+		saveHistory(&stderr, h)
+
+		out := stderr.String()
+		assert.True(t, strings.HasPrefix(out, "Warning: "), "unexpected warning: %q", out)
+		assert.Contains(t, out, fileName)
+		assert.Equal(t, 1, strings.Count(out, "\n"), "expected exactly one warning line")
+		assert.True(t, strings.HasSuffix(out, "\n"))
+
+		require.NoError(t, os.Chmod(fileName, 0o600))
+
+		saved, err := os.ReadFile(fileName)
+		assert.NoError(t, err)
+		assert.Equal(t, content, string(saved))
+	})
+}
+
+func TestSaveHistory_OverlappingSessions(t *testing.T) {
+	for _, name := range []string{historyFilename, historyCmdFilename, historyBinaryFilename} {
+		t.Run(name, func(t *testing.T) {
+			fileName := filepath.Join(t.TempDir(), name)
+
+			sessionA, err := history.LoadFromFile(fileName)
+			require.NoError(t, err)
+
+			sessionB, err := history.LoadFromFile(fileName)
+			require.NoError(t, err)
+
+			var stderr bytes.Buffer
+
+			sessionA.AddRequest("from A")
+			saveHistory(&stderr, sessionA)
+
+			sessionB.AddRequest("from B")
+			saveHistory(&stderr, sessionB)
+
+			assert.Empty(t, stderr.String())
+
+			content, err := os.ReadFile(fileName)
+			assert.NoError(t, err)
+			assert.Equal(t, "#wsget-history:v2\nfrom A\nfrom B\n", string(content))
+		})
+	}
 }
 
 // captureOutput runs fn with os.Stdout and os.Stderr redirected to files and returns what fn wrote to each.
@@ -1329,51 +1396,86 @@ func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
 	return string(outBytes), string(errBytes)
 }
 
-func TestRunConnectCmd_FailedHistorySave(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("file permissions do not stop root from writing")
-	}
-
+func TestRunConnectCmd_HeadlessRunLeavesHistoryUntouched(t *testing.T) {
 	server := httptest.NewServer(createEchoWSHandler())
 	defer server.Close()
 
 	url := "ws://" + server.Listener.Addr().String()
+	historyFiles := []string{historyFilename, historyCmdFilename, historyBinaryFilename}
+	modTime := time.Date(2020, time.January, 2, 3, 4, 5, 0, time.UTC)
 
-	run := func(configDir string) (stdout, stderr string) {
-		args := &flags{
-			request:      "test request",
-			waitResponse: 1,
-			noInput:      true,
-			configDir:    configDir,
-		}
+	tests := []struct {
+		name    string
+		request string
+		script  string
+		// content is what each history file holds before the run.
+		content string
+	}{
+		{
+			name:    "request with a wait",
+			request: "test request",
+			content: "#wsget-history:v2\nold1\nold2\n",
+		},
+		{
+			name:    "request with a wait and old-format files",
+			request: "test request",
+			content: "old1\nmulti\\nline\nlast without newline",
+		},
+		{
+			name:    "script file",
+			script:  "- send ping\n- wait 5\n- exit\n",
+			content: "#wsget-history:v2\nold1\nold2\n",
+		},
+	}
 
-		return captureOutput(t, func() {
-			assert.NoError(t, runConnectCmd(context.Background(), args, []string{url}))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configDir := t.TempDir()
+
+			for _, name := range historyFiles {
+				path := filepath.Join(configDir, name)
+
+				require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o600))
+				require.NoError(t, os.Chtimes(path, modTime, modTime))
+			}
+
+			args := &flags{
+				request:      tt.request,
+				waitResponse: -1,
+				noInput:      true,
+				configDir:    configDir,
+			}
+
+			if tt.request != "" {
+				args.waitResponse = 1
+			}
+
+			if tt.script != "" {
+				args.inputFile = filepath.Join(t.TempDir(), "script.yaml")
+				require.NoError(t, os.WriteFile(args.inputFile, []byte(tt.script), 0o600))
+			}
+
+			_, stderr := captureOutput(t, func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+
+				assert.NoError(t, runConnectCmd(ctx, args, []string{url}))
+			})
+
+			assert.Empty(t, stderr)
+
+			for _, name := range historyFiles {
+				path := filepath.Join(configDir, name)
+
+				content, err := os.ReadFile(path)
+				assert.NoError(t, err)
+				assert.Equal(t, tt.content, string(content), name)
+
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				assert.True(t, info.ModTime().Equal(modTime), "%s was written: modification time is %s", name, info.ModTime())
+			}
 		})
-	}
-
-	wantStdout, stderr := run(t.TempDir())
-	assert.Empty(t, stderr)
-
-	// Read-only history files load fine and fail to save.
-	configDir := t.TempDir()
-	for _, name := range []string{historyFilename, historyCmdFilename, historyBinaryFilename} {
-		assert.NoError(t, os.WriteFile(filepath.Join(configDir, name), nil, 0o400))
-	}
-
-	stdout, stderr := run(configDir)
-
-	assert.Equal(t, wantStdout, stdout)
-
-	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
-	assert.Len(t, lines, 3)
-
-	for _, line := range lines {
-		assert.True(t, strings.HasPrefix(line, "Warning: "), "unexpected warning: %q", line)
-	}
-
-	for _, name := range []string{historyFilename, historyCmdFilename, historyBinaryFilename} {
-		assert.Contains(t, stderr, filepath.Join(configDir, name)+`"`)
 	}
 }
 

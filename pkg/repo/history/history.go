@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"regexp"
 	"runtime"
@@ -37,6 +38,9 @@ type History struct {
 	requests []string
 	limit    int
 	pos      int
+	// loaded is the number of requests at the start of requests that came from the file or are already saved to it.
+	// The requests after them were added by this session, and Close appends only those to the file.
+	loaded int
 }
 
 // NewHistory creates and returns a new History instance with default settings and an initial empty requests slice.
@@ -58,7 +62,8 @@ func NewHistory(fileName string) *History {
 // A last line without a trailing newline is loaded like any other line.
 // A missing file is created, readable and writable by its owner only.
 // An existing file that the group or other users can access loses those permissions; if they cannot be
-// removed the file is loaded all the same, and Close reports it.
+// removed the file is loaded all the same, and Close reports it when it saves.
+// The loaded requests are remembered as already saved: Close adds only the requests added after the load.
 // Returns a pointer to a History instance or an error if the file cannot be opened, read or closed.
 func LoadFromFile(fileName string) (*History, error) {
 	fileHandler, err := os.OpenFile(fileName, os.O_RDONLY|os.O_CREATE, HistoryFileRigths)
@@ -80,6 +85,8 @@ func LoadFromFile(fileName string) (*History, error) {
 	if err := fileHandler.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close history file: %w", err)
 	}
+
+	h.loaded = len(h.requests)
 
 	return h, nil
 }
@@ -164,21 +171,69 @@ func unescapeRequest(line string) string {
 	return b.String()
 }
 
-// Close writes the recent requests to the file and closes the file.
-// The file is truncated first, so the saved requests replace its whole previous content.
+// Close saves the requests added since the history was loaded by merging them into the file, and closes the file.
+// The file is read again, so requests saved by other sessions in the meantime are kept; the added requests
+// go after them, a request equal to the one before it is dropped, and the newest requests up to the limit are
+// written back in place. A history made with NewHistory was never loaded, so all its requests count as added.
+// When no request was added the file is not opened at all: it is not created, truncated or changed in any way.
 // The file is closed even when writing fails.
-// A missing file is created, readable and writable by its owner only.
+// A missing file counts as empty and is created, readable and writable by its owner only.
 // An existing file that the group or other users can access loses those permissions before the requests are written;
 // if they cannot be removed the requests are saved all the same.
-// It returns an error if the operation fails; a failure to restrict the permissions, a failure to write
-// and a failure to close are all reported.
+// It returns an error if the operation fails. When the file cannot be read, nothing is written and the file
+// stays as it is. A failure to restrict the permissions, a failure to write and a failure to close are all reported.
 func (h *History) Close() error {
+	added := h.requests[h.loaded:]
+	if len(added) == 0 {
+		return nil
+	}
+
+	merged, err := h.mergeWithFile(added)
+	if err != nil {
+		return fmt.Errorf("failed to read history file %q before saving, new requests are not saved: %w", h.fileName, err)
+	}
+
 	fileHandler, err := os.OpenFile(h.fileName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, HistoryFileRigths)
 	if err != nil {
 		return fmt.Errorf("failed to open history file %q for writing: %w", h.fileName, err)
 	}
 
-	return h.save(fileHandler)
+	if err := merged.save(fileHandler); err != nil {
+		return err
+	}
+
+	h.loaded = len(h.requests)
+
+	return nil
+}
+
+// mergeWithFile returns a history that holds the requests currently in the file followed by added.
+// The file is read in either format; a missing file counts as empty.
+// A request equal to the one before it is dropped, the same way AddRequest drops it.
+// It returns an error if the file cannot be opened, read or closed.
+func (h *History) mergeWithFile(added []string) (*History, error) {
+	merged := NewHistory(h.fileName)
+	merged.limit = h.limit
+
+	fileHandler, err := os.Open(h.fileName)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, err
+	default:
+		readErr := merged.readRequests(fileHandler)
+
+		if err := errors.Join(readErr, fileHandler.Close()); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, request := range added {
+		merged.AddRequest(request)
+	}
+
+	return merged, nil
 }
 
 // modeFile is an open file whose mode can be read and changed.

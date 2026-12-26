@@ -8,11 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewHistory(t *testing.T) {
@@ -93,56 +96,66 @@ func TestHistory_NextRequest(t *testing.T) {
 }
 
 func TestHistory_Close(t *testing.T) {
-	tmpDir := os.TempDir()
-
 	tests := []struct {
 		name          string
-		history       *History
+		fileName      string
+		requests      []string
 		expectedLines []string
+		limit         int
 		expectError   bool
+		expectNoFile  bool
 	}{
 		{
-			name:          "NoRequests",
-			history:       &History{fileName: tmpDir + "/history_no_requests.txt", requests: []string{}, limit: 10},
-			expectedLines: []string(nil),
-			expectError:   false,
+			name:         "NoRequests",
+			fileName:     "history_no_requests.txt",
+			requests:     []string{},
+			limit:        10,
+			expectNoFile: true,
 		},
 		{
-			name:          "IncorrectPath",
-			history:       &History{fileName: tmpDir + "/incorrect/path.txt", requests: []string{"request1"}, limit: 10},
-			expectedLines: []string(nil),
-			expectError:   true,
+			name:        "IncorrectPath",
+			fileName:    "incorrect/path.txt",
+			requests:    []string{"request1"},
+			limit:       10,
+			expectError: true,
 		},
 		{
 			name:          "SingleRequest",
-			history:       &History{fileName: tmpDir + "/history_single_request.txt", requests: []string{"request1"}, limit: 10},
+			fileName:      "history_single_request.txt",
+			requests:      []string{"request1"},
+			limit:         10,
 			expectedLines: []string{"request1"},
-			expectError:   false,
 		},
 		{
 			name:          "MultipleRequests",
-			history:       &History{fileName: tmpDir + "/history_multiple_requests.txt", requests: []string{"request1", "request2"}, limit: 10},
+			fileName:      "history_multiple_requests.txt",
+			requests:      []string{"request1", "request2"},
+			limit:         10,
 			expectedLines: []string{"request1", "request2"},
-			expectError:   false,
 		},
 		{
 			name:          "ExceedLimit",
-			history:       &History{fileName: tmpDir + "/history_exceed_limit.txt", requests: []string{"req1", "req2", "req3"}, limit: 2},
+			fileName:      "history_exceed_limit.txt",
+			requests:      []string{"req1", "req2", "req3"},
+			limit:         2,
 			expectedLines: []string{"req2", "req3"},
-			expectError:   false,
 		},
 		{
 			name:          "EmptyLines",
-			history:       &History{fileName: tmpDir + "/history_empty_lines.txt", requests: []string{"", "req1", "", "req2", "", "req3", ""}, limit: 10},
+			fileName:      "history_empty_lines.txt",
+			requests:      []string{"", "req1", "", "req2", "", "req3", ""},
+			limit:         10,
 			expectedLines: []string{"req1", "req2", "req3"},
-			expectError:   false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Each case has its own directory: a file left by another case or run would be merged in.
+			h := &History{fileName: filepath.Join(t.TempDir(), tt.fileName), requests: tt.requests, limit: tt.limit}
+
 			// Call the Close method
-			err := tt.history.Close()
+			err := h.Close()
 			if tt.expectError {
 				assert.Error(t, err)
 				return
@@ -150,8 +163,13 @@ func TestHistory_Close(t *testing.T) {
 
 			assert.NoError(t, err)
 
+			if tt.expectNoFile {
+				assert.NoFileExists(t, h.fileName)
+				return
+			}
+
 			// Read the file and compare with expectedLines
-			file, err := os.Open(tt.history.fileName)
+			file, err := os.Open(h.fileName)
 			assert.NoError(t, err)
 
 			defer func() { _ = file.Close() }()
@@ -168,11 +186,11 @@ func TestHistory_Close(t *testing.T) {
 	}
 }
 
-func TestHistory_Close_ShorterOverLonger(t *testing.T) {
+func TestHistory_Close_FewerNewEntriesThanFile(t *testing.T) {
 	fileName := filepath.Join(t.TempDir(), "history")
 
-	existing := strings.Repeat("a rather long old request\n", 20)
-	assert.NoError(t, os.WriteFile(fileName, []byte(existing), 0o600))
+	old := []string{"old1", "old2", "old3", "old4", "old5"}
+	assert.NoError(t, os.WriteFile(fileName, []byte(strings.Join(old, "\n")+"\n"), 0o600))
 
 	h := NewHistory(fileName)
 	h.AddRequest("new1")
@@ -182,11 +200,354 @@ func TestHistory_Close_ShorterOverLonger(t *testing.T) {
 
 	content, err := os.ReadFile(fileName)
 	assert.NoError(t, err)
-	assert.Equal(t, formatHeader+"\nnew1\nmulti\\nline\n", string(content))
+	assert.Equal(t, formatHeader+"\nold1\nold2\nold3\nold4\nold5\nnew1\nmulti\\nline\n", string(content))
 
 	loaded, err := LoadFromFile(fileName)
 	assert.NoError(t, err)
-	assert.Equal(t, []string{"new1", "multi\nline"}, loaded.requests)
+	assert.Equal(t, []string{"old1", "old2", "old3", "old4", "old5", "new1", "multi\nline"}, loaded.requests)
+}
+
+// oldModTime is a modification time far enough in the past that any write to a file changes it.
+var oldModTime = time.Date(2020, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+// setOldModTime sets the modification time of the file to oldModTime.
+func setOldModTime(t *testing.T, fileName string) {
+	t.Helper()
+
+	require.NoError(t, os.Chtimes(fileName, oldModTime, oldModTime))
+}
+
+// assertOldModTime checks that the file still has the modification time set by setOldModTime.
+func assertOldModTime(t *testing.T, fileName string) {
+	t.Helper()
+
+	info, err := os.Stat(fileName)
+	require.NoError(t, err)
+	assert.True(t, info.ModTime().Equal(oldModTime), "the file was written: modification time is %s", info.ModTime())
+}
+
+func TestHistory_Close_OverlappingSessions(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	require.NoError(t, os.WriteFile(fileName, []byte(formatHeader+"\nold\n"), 0o600))
+
+	sessionA, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	sessionB, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	sessionA.AddRequest("from A")
+	assert.NoError(t, sessionA.Close())
+
+	sessionB.AddRequest("from B")
+	assert.NoError(t, sessionB.Close())
+
+	content, err := os.ReadFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, formatHeader+"\nold\nfrom A\nfrom B\n", string(content))
+}
+
+func TestHistory_Close_NoNewEntries(t *testing.T) {
+	const legacy = "{\"path\":\"C:\\\\dir\"}\nmulti\\nline\nlast without newline"
+
+	tests := []struct {
+		name string
+		// atLoad is the content of the file when the session starts.
+		atLoad string
+		// atExit is the content another session saves while this one runs; empty when nothing is saved.
+		atExit string
+	}{
+		{name: "FileNotChangedMeanwhile", atLoad: formatHeader + "\nold1\nold2\n"},
+		{name: "AnotherSessionSavedMeanwhile", atLoad: formatHeader + "\nold1\n", atExit: formatHeader + "\nold1\nother\n"},
+		{name: "EmptyFile", atLoad: ""},
+		{name: "LegacyFileKeepsItsFormat", atLoad: legacy},
+		{name: "MoreEntriesThanLimit", atLoad: formatHeader + "\n" + strings.Repeat("one\ntwo\n", DefaultLimit)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fileName := filepath.Join(t.TempDir(), "history")
+
+			require.NoError(t, os.WriteFile(fileName, []byte(tt.atLoad), 0o600))
+
+			h, err := LoadFromFile(fileName)
+			require.NoError(t, err)
+
+			want := tt.atLoad
+
+			if tt.atExit != "" {
+				require.NoError(t, os.WriteFile(fileName, []byte(tt.atExit), 0o600))
+
+				want = tt.atExit
+			}
+
+			setOldModTime(t, fileName)
+
+			// Moving through the history and repeating the last request add nothing.
+			last := h.PrevRequest()
+			h.AddRequest(last)
+			h.ResetPosition()
+
+			assert.NoError(t, h.Close())
+
+			content, err := os.ReadFile(fileName)
+			assert.NoError(t, err)
+			assert.Equal(t, want, string(content))
+			assertOldModTime(t, fileName)
+		})
+	}
+}
+
+func TestHistory_Close_NoNewEntriesDoesNotCreateFile(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	h, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Remove(fileName))
+
+	assert.NoError(t, h.Close())
+	assert.NoFileExists(t, fileName)
+}
+
+func TestHistory_Close_Merge(t *testing.T) {
+	const legacy = "{\"path\":\"C:\\\\dir\"}\nmulti\\nline\n"
+
+	numbered := func(prefix string, from, to int) []string {
+		requests := make([]string, 0, to-from+1)
+		for i := from; i <= to; i++ {
+			requests = append(requests, prefix+strconv.Itoa(i))
+		}
+
+		return requests
+	}
+
+	v2File := func(requests []string) string {
+		return formatHeader + "\n" + strings.Join(requests, "\n") + "\n"
+	}
+
+	tests := []struct {
+		name string
+		// atLoad is the content of the file when the session starts.
+		atLoad string
+		// atExit is the content another session saves while this one runs; empty when nothing is saved.
+		atExit string
+		// added are the requests the session adds.
+		added []string
+		// want are the requests the file holds after the save.
+		want []string
+		// removed says that the file is deleted while the session runs.
+		removed bool
+	}{
+		{
+			name:   "AppendsToLoadedEntries",
+			atLoad: v2File([]string{"old1", "old2"}),
+			added:  []string{"new1", "multi\nline"},
+			want:   []string{"old1", "old2", "new1", "multi\nline"},
+		},
+		{
+			name:   "KeepsEntriesSavedByAnotherSession",
+			atLoad: v2File([]string{"old1"}),
+			atExit: v2File([]string{"old1", "other1", "other2"}),
+			added:  []string{"new1"},
+			want:   []string{"old1", "other1", "other2", "new1"},
+		},
+		{
+			name:   "FullFileKeepsTheNewestEntries",
+			atLoad: v2File(numbered("old", 1, DefaultLimit)),
+			added:  []string{"new1", "new2", "new3"},
+			want:   append(numbered("old", 4, DefaultLimit), "new1", "new2", "new3"),
+		},
+		{
+			name:   "FullFileOfAnotherSessionKeepsTheNewestEntries",
+			atLoad: v2File([]string{"old1"}),
+			atExit: v2File(numbered("other", 1, DefaultLimit)),
+			added:  []string{"new1"},
+			want:   append(numbered("other", 2, DefaultLimit), "new1"),
+		},
+		{
+			name:    "FileDeletedMeanwhile",
+			atLoad:  v2File([]string{"old1"}),
+			removed: true,
+			added:   []string{"new1"},
+			want:    []string{"new1"},
+		},
+		{
+			name:   "LegacyFileIsUpgraded",
+			atLoad: legacy,
+			added:  []string{`back\slash`},
+			want:   []string{`{"path":"C:\\dir"}`, "multi\nline", `back\slash`},
+		},
+		{
+			name:   "LegacyFileSavedByAnotherSessionIsUpgraded",
+			atLoad: legacy,
+			atExit: legacy + "{\"msg\":\"say \\\"hi\\\"\"}\n",
+			added:  []string{"new1"},
+			want:   []string{`{"path":"C:\\dir"}`, "multi\nline", `{"msg":"say \"hi\""}`, "new1"},
+		},
+		{
+			name:   "FirstNewEntryRepeatsLastSavedByAnotherSession",
+			atLoad: v2File([]string{"old1"}),
+			atExit: v2File([]string{"old1", "same"}),
+			added:  []string{"same", "new1"},
+			want:   []string{"old1", "same", "new1"},
+		},
+		{
+			name:   "RepeatedEntryThatIsNotConsecutiveIsKept",
+			atLoad: v2File([]string{"same", "old1"}),
+			added:  []string{"same"},
+			want:   []string{"same", "old1", "same"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fileName := filepath.Join(t.TempDir(), "history")
+
+			require.NoError(t, os.WriteFile(fileName, []byte(tt.atLoad), 0o600))
+
+			h, err := LoadFromFile(fileName)
+			require.NoError(t, err)
+
+			if tt.atExit != "" {
+				require.NoError(t, os.WriteFile(fileName, []byte(tt.atExit), 0o600))
+			}
+
+			if tt.removed {
+				require.NoError(t, os.Remove(fileName))
+			}
+
+			for _, request := range tt.added {
+				h.AddRequest(request)
+			}
+
+			assert.NoError(t, h.Close())
+
+			content, err := os.ReadFile(fileName)
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(string(content), formatHeader+"\n"), "the file is not in the v2 format: %q", content)
+
+			saved, err := LoadFromFile(fileName)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, saved.requests)
+			assert.LessOrEqual(t, len(saved.requests), DefaultLimit)
+
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(fileName)
+				require.NoError(t, err)
+				assert.Equal(t, os.FileMode(HistoryFileRigths), info.Mode().Perm())
+			}
+		})
+	}
+}
+
+func TestHistory_Close_SecondCloseAddsNothing(t *testing.T) {
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	require.NoError(t, os.WriteFile(fileName, []byte(formatHeader+"\nold\n"), 0o600))
+
+	h, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	h.AddRequest("new")
+	assert.NoError(t, h.Close())
+
+	// Another session saves an entry, so appending "new" again would not be hidden as a consecutive duplicate.
+	other, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	other.AddRequest("other")
+	assert.NoError(t, other.Close())
+
+	setOldModTime(t, fileName)
+
+	assert.NoError(t, h.Close())
+
+	content, err := os.ReadFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, formatHeader+"\nold\nnew\nother\n", string(content))
+	assertOldModTime(t, fileName)
+}
+
+func TestHistory_Close_UnreadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not stop root from reading")
+	}
+
+	const content = formatHeader + "\nold1\nold2\n"
+
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	require.NoError(t, os.WriteFile(fileName, []byte(content), 0o600))
+
+	h, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	// The file can still be written, so only the failed read keeps Close from truncating it.
+	require.NoError(t, os.Chmod(fileName, 0o200))
+	setOldModTime(t, fileName)
+
+	h.AddRequest("new")
+
+	err = h.Close()
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.ErrorContains(t, err, strconv.Quote(fileName))
+	assert.ErrorContains(t, err, "new requests are not saved")
+
+	info, err := os.Stat(fileName)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o200), info.Mode().Perm())
+	assertOldModTime(t, fileName)
+
+	require.NoError(t, os.Chmod(fileName, 0o600))
+
+	saved, err := os.ReadFile(fileName)
+	assert.NoError(t, err)
+	assert.Equal(t, content, string(saved))
+}
+
+func TestHistory_Close_Symlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+
+	// The owner's execute bit is unusual for a history file, so it shows that the mode is kept and not set anew.
+	const targetMode = os.FileMode(0o700)
+
+	target := filepath.Join(t.TempDir(), "target")
+	fileName := filepath.Join(t.TempDir(), "history")
+
+	require.NoError(t, os.WriteFile(target, []byte(formatHeader+"\nold\n"), 0o600))
+	require.NoError(t, os.Chmod(target, targetMode))
+	require.NoError(t, os.Symlink(target, fileName))
+
+	h, err := LoadFromFile(fileName)
+	require.NoError(t, err)
+
+	h.AddRequest("new")
+	assert.NoError(t, h.Close())
+
+	linkInfo, err := os.Lstat(fileName)
+	require.NoError(t, err)
+	assert.NotZero(t, linkInfo.Mode()&os.ModeSymlink, "the history file is no longer a symbolic link")
+
+	linkTarget, err := os.Readlink(fileName)
+	require.NoError(t, err)
+	assert.Equal(t, target, linkTarget)
+
+	targetInfo, err := os.Lstat(target)
+	require.NoError(t, err)
+	assert.True(t, targetInfo.Mode().IsRegular())
+	assert.Equal(t, targetMode, targetInfo.Mode().Perm())
+
+	content, err := os.ReadFile(target)
+	assert.NoError(t, err)
+	assert.Equal(t, formatHeader+"\nold\nnew\n", string(content))
 }
 
 func TestHistory_AddRequest(t *testing.T) {
@@ -390,11 +751,14 @@ func TestHistory_LoadHistory_LastLineWithoutNewlineSurvivesSave(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"first", "second\nline", "last"}, loaded.requests)
 
+	// A session that adds nothing does not write the file, so a request is added to have it saved.
+	loaded.AddRequest("new")
+
 	assert.NoError(t, loaded.Close())
 
 	content, err := os.ReadFile(fileName)
 	assert.NoError(t, err)
-	assert.Equal(t, formatHeader+"\nfirst\nsecond\\nline\nlast\n", string(content))
+	assert.Equal(t, formatHeader+"\nfirst\nsecond\\nline\nlast\nnew\n", string(content))
 }
 
 func TestHistory_RoundTrip(t *testing.T) {
@@ -434,11 +798,14 @@ func TestHistory_RoundTrip(t *testing.T) {
 			assert.Equal(t, []string{"before", tt.request, "after"}, loaded.requests)
 
 			// A second save and load must not change the requests either.
+			// The file is written again only when a request was added.
+			loaded.AddRequest("later")
+
 			assert.NoError(t, loaded.Close())
 
 			reloaded, err := LoadFromFile(fileName)
 			assert.NoError(t, err)
-			assert.Equal(t, []string{"before", tt.request, "after"}, reloaded.requests)
+			assert.Equal(t, []string{"before", tt.request, "after", "later"}, reloaded.requests)
 		})
 	}
 }
@@ -456,19 +823,22 @@ func TestHistory_LoadHistory_LegacyFileIsUpgradedOnSave(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, want, loaded.requests)
 
+	// A legacy file is upgraded when it is saved, and it is saved only when a request was added.
+	loaded.AddRequest("new")
+
 	assert.NoError(t, loaded.Close())
 
 	content, err := os.ReadFile(fileName)
 	assert.NoError(t, err)
 	assert.Equal(
 		t,
-		formatHeader+"\n"+`{"path":"C:\\\\dir"}`+"\n"+`{"msg":"say \\"hi\\""}`+"\n"+`multi\nline`+"\n",
+		formatHeader+"\n"+`{"path":"C:\\\\dir"}`+"\n"+`{"msg":"say \\"hi\\""}`+"\n"+`multi\nline`+"\nnew\n",
 		string(content),
 	)
 
 	reloaded, err := LoadFromFile(fileName)
 	assert.NoError(t, err)
-	assert.Equal(t, want, reloaded.requests)
+	assert.Equal(t, []string{want[0], want[1], want[2], "new"}, reloaded.requests)
 }
 
 func TestUnescapeRequest(t *testing.T) {
