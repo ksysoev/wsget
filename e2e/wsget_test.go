@@ -55,9 +55,10 @@ func (b *buffer) String() string {
 
 // process is a wsget process started by a test.
 type process struct {
-	// ctx ends when the process runs out of its time limit, which also kills it.
-	ctx context.Context
-	cmd *exec.Cmd
+	// ctx ends when the process runs out of its time limit, which also kills it; cancel ends it early.
+	ctx    context.Context
+	cancel context.CancelFunc
+	cmd    *exec.Cmd
 	// done is closed when the process has exited; err is what waiting for it returned.
 	done   chan struct{}
 	err    error
@@ -94,20 +95,36 @@ func startWsget(t *testing.T, args ...string) *process {
 func startWsgetIn(t *testing.T, configDir string, args ...string) *process {
 	t.Helper()
 
+	p := newProcess(t, configDir, args...)
+	p.cmd.Stdout = &p.stdout
+	p.cmd.Stderr = &p.stderr
+
+	if err := p.cmd.Start(); err != nil {
+		t.Fatalf("failed to start wsget %q: %v", args, err)
+	}
+
+	p.watch(t, p.cmd.Wait)
+
+	return p
+}
+
+// newProcess prepares a wsget process with args, its environment and its time limit. The caller starts it.
+func newProcess(t *testing.T, configDir string, args ...string) *process {
+	t.Helper()
+
 	if configDir == "" {
 		t.Fatal("the config directory is empty")
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
+	t.Cleanup(cancel)
 
 	p := &process{
-		ctx:  ctx,
-		cmd:  exec.CommandContext(ctx, wsgetPath, args...),
-		done: make(chan struct{}),
+		ctx:    ctx,
+		cancel: cancel,
+		cmd:    exec.CommandContext(ctx, wsgetPath, args...),
+		done:   make(chan struct{}),
 	}
-
-	p.cmd.Stdout = &p.stdout
-	p.cmd.Stderr = &p.stderr
 
 	p.cmd.Env = append(os.Environ(),
 		"WSGET_CONFIG_DIR="+configDir,
@@ -118,23 +135,24 @@ func startWsgetIn(t *testing.T, configDir string, args ...string) *process {
 		"TERM=xterm-256color",
 	)
 
-	if err := p.cmd.Start(); err != nil {
-		cancel()
-		t.Fatalf("failed to start wsget %q: %v", args, err)
-	}
+	return p
+}
+
+// watch marks the started process as done when wait returns, and kills it when the test ends.
+// wait must return the result of cmd.Wait, after all the output of the process is collected.
+func (p *process) watch(t *testing.T, wait func() error) {
+	t.Helper()
 
 	go func() {
 		defer close(p.done)
 
-		p.err = p.cmd.Wait()
+		p.err = wait()
 	}()
 
 	t.Cleanup(func() {
-		cancel()
+		p.cancel()
 		<-p.done
 	})
-
-	return p
 }
 
 // args returns the arguments the process was started with.
@@ -190,7 +208,8 @@ func (p *process) wait(t *testing.T) result {
 		t.Fatalf("failed to run wsget %q: %v\n%s", p.args(), p.err, res.output())
 	}
 
-	if strings.Contains(res.stderr, raceReport) {
+	// In a terminal, stderr is part of stdout.
+	if strings.Contains(res.stdout+res.stderr, raceReport) {
 		t.Fatalf("wsget %q reported a data race\n%s", p.args(), res.output())
 	}
 
@@ -198,6 +217,12 @@ func (p *process) wait(t *testing.T) result {
 }
 
 // output returns the stdout and stderr of the process, labelled, for a failure message.
+// Characters that move the cursor are made visible, so they cannot erase parts of the message.
 func (r result) output() string {
-	return "--- stdout ---\n" + r.stdout + "\n--- stderr ---\n" + r.stderr
+	return visible("--- stdout ---\n" + r.stdout + "\n--- stderr ---\n" + r.stderr)
+}
+
+// visible returns s with the characters that start an escape code or move the cursor back written out.
+func visible(s string) string {
+	return strings.NewReplacer("\x1b", `\x1b`, "\r", `\r`, "\b", `\b`).Replace(s)
 }
