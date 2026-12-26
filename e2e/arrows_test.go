@@ -18,9 +18,10 @@ const (
 
 // The bytes a terminal sends for the arrow keys in application mode.
 const (
-	keyAppUp   = "\x1bOA"
-	keyAppDown = "\x1bOB"
-	keyAppLeft = "\x1bOD"
+	keyAppUp    = "\x1bOA"
+	keyAppDown  = "\x1bOB"
+	keyAppRight = "\x1bOC"
+	keyAppLeft  = "\x1bOD"
 )
 
 // screenTerm is a terminal whose arrow keys wsget knows only in application mode, also without a terminfo entry.
@@ -74,6 +75,42 @@ func TestArrows_ScreenMovesInFuzzySearch(t *testing.T) {
 	term.waitFor(t, "\r\x1b[K\x1b[Jget orders")
 
 	term.quit(t, keyCtrlC)
+}
+
+func TestArrows_TerminfoEntryAsksForApplicationMode(t *testing.T) {
+	dir := writeTerminfo(t, applicationKeys)
+
+	tests := []struct {
+		name string
+		env  []string
+	}{
+		{name: "in TERMINFO", env: []string{"TERMINFO=" + dir}},
+		{name: "outside TERMINFO", env: []string{"TERMINFO=" + t.TempDir(), "TERMINFO_DIRS=" + dir}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, echo)
+
+			term := startEditor(t, srv.url, append(tt.env, "TERM="+unknownTerm)...)
+			require.Contains(t, term.stdout.String(), applicationKeysOn)
+
+			term.typeText(t, "abc")
+			term.press(t, keyAppLeft)
+			term.waitFor(t, "\b")
+			term.press(t, "X")
+			term.waitFor(t, "X")
+			term.pressEnter(t)
+			term.waitForReply(t, "abXc")
+
+			term.quit(t, keyEsc)
+			assert.Equal(t, []message{text("abXc")}, srv.messages())
+
+			output := term.stdout.String()
+			assert.Greater(t, strings.LastIndex(output, applicationKeysOff), strings.LastIndex(output, applicationKeysOn),
+				"the mode must be off after the session")
+		})
+	}
 }
 
 func TestArrows_XtermKeepsNormalMode(t *testing.T) {

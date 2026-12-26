@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
@@ -13,8 +12,6 @@ import (
 
 const (
 	KeyboardBufferSize = 10
-	terminfoEnv        = "TERMINFO"
-	termEnv            = "TERM"
 	ttyPath            = "/dev/tty"
 )
 
@@ -31,7 +28,7 @@ type KeyHandler interface {
 
 type Keyboard struct {
 	handler KeyHandler
-	// applicationKeys tells that Open turned application mode on, so Close has to turn it off.
+	// applicationKeys tells that tryOpen turned application mode on, so Close has to turn it off.
 	applicationKeys bool
 }
 
@@ -43,11 +40,16 @@ func NewKeyboard(handler KeyHandler) *Keyboard {
 
 // Open starts reading the keyboard, and keeps the first keys for Run. It returns an error if there is no terminal
 // or its keys are not known. It may change the environment for a moment, so call it before starting goroutines.
-// In tmux and screen it also turns on application mode for the arrow keys, until Close.
+// In some terminals, such as tmux and Ghostty, it also turns on application mode for the arrow keys, until Close.
 func (k *Keyboard) Open() error {
+	return openKeyboard(k.tryOpen)
+}
+
+// tryOpen opens the keyboard with the terminfo entry that the environment leads to at the moment.
+func (k *Keyboard) tryOpen() error {
 	// The terminal is written to only while the library does not read it. On macOS, opening it a second time
 	// turns off the signal that tells the library about new keys.
-	if needsApplicationKeys(os.Getenv(termEnv)) {
+	if needsApplicationKeys() {
 		if err := writeToTerminal(applicationCursorKeys); err != nil {
 			return fmt.Errorf("failed to set the mode of the arrow keys: %w", err)
 		}
@@ -55,7 +57,7 @@ func (k *Keyboard) Open() error {
 		k.applicationKeys = true
 	}
 
-	if err := openKeyboard(keyboard.Open); err != nil {
+	if err := keyboard.Open(); err != nil {
 		k.resetCursorKeys()
 
 		return err
@@ -93,7 +95,7 @@ func (k *Keyboard) Close() {
 	k.resetCursorKeys()
 }
 
-// resetCursorKeys turns application mode for the arrow keys off if Open turned it on.
+// resetCursorKeys turns application mode for the arrow keys off if tryOpen turned it on.
 func (k *Keyboard) resetCursorKeys() {
 	if !k.applicationKeys {
 		return
@@ -102,20 +104,6 @@ func (k *Keyboard) resetCursorKeys() {
 	// Nothing can be done about a terminal that is gone.
 	_ = writeToTerminal(normalCursorKeys)
 	k.applicationKeys = false
-}
-
-// needsApplicationKeys tells whether the keyboard library knows the arrow keys of the terminal named term only
-// by what it sends in application mode. This is so for tmux and screen, also with a suffix, as in "tmux-256color".
-// The mode must stay off if the library expects the sequences of normal mode, as it does for xterm. It may also do
-// so for a name with a dot, such as "screen.putty": that depends on the terminfo entry, so the mode is off for them.
-func needsApplicationKeys(term string) bool {
-	if strings.Contains(term, ".") {
-		return false
-	}
-
-	name, _, _ := strings.Cut(term, "-")
-
-	return name == "tmux" || name == "screen"
 }
 
 // writeToTerminal writes code to the controlling terminal, which stdout may not be.

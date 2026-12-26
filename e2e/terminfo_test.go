@@ -15,9 +15,27 @@ import (
 // unknownTerm is a terminal that no system describes and wsget has no built-in keys for.
 const unknownTerm = "wsget-e2e"
 
+// The numbers of string capabilities in a terminfo entry, as in term.h of ncurses.
+const (
+	capKeyDown    = 61
+	capKeyLeft    = 79
+	capKeyRight   = 83
+	capKeyUp      = 87
+	capKeypadXmit = 89
+)
+
+// applicationKeys are the capabilities of a terminal that sends the arrow keys as listed only in application mode.
+var applicationKeys = map[int]string{
+	capKeyUp:      keyAppUp,
+	capKeyDown:    keyAppDown,
+	capKeyLeft:    keyAppLeft,
+	capKeyRight:   keyAppRight,
+	capKeypadXmit: applicationKeysOn + "\x1b=",
+}
+
 // writeTerminfo writes a compiled terminfo entry for unknownTerm, in the format of term(5), and returns its directory.
-// Every special key in it has the same sequence, which no test sends.
-func writeTerminfo(t *testing.T) string {
+// The entry has the given capabilities. All the others have the same sequence, which no test sends.
+func writeTerminfo(t *testing.T, capabilities map[int]string) string {
 	t.Helper()
 
 	const (
@@ -26,15 +44,22 @@ func writeTerminfo(t *testing.T) string {
 		stringCount = 218
 		// The length of names must be even: the format asks for a padding byte otherwise.
 		names = unknownTerm + "\x00"
-		table = "\x1b[unused~\x00"
 	)
 
 	var entry bytes.Buffer
 
+	table := "\x1b[unused~\x00"
+	offsets := make([]int16, stringCount)
+
+	for number, value := range capabilities {
+		offsets[number] = int16(len(table)) //nolint:gosec // the table is small
+		table += value + "\x00"
+	}
+
 	// The header: the magic number and the sizes of the names, booleans, numbers, strings and string table.
-	// Then the names, and for every string its offset in the table, which is 0 for all of them.
-	header := []int16{magic, int16(len(names)), 0, 0, stringCount, int16(len(table))}
-	for _, part := range []any{header, []byte(names), make([]int16, stringCount), []byte(table)} {
+	// Then the names, and for every string its offset in the table.
+	header := []int16{magic, int16(len(names)), 0, 0, stringCount, int16(len(table))} //nolint:gosec // the table is small
+	for _, part := range []any{header, []byte(names), offsets, []byte(table)} {
 		if err := endian.Write(&entry, endian.LittleEndian, part); err != nil {
 			t.Fatalf("failed to build a terminfo entry: %v", err)
 		}
@@ -58,7 +83,7 @@ func TestTerminfo_EntryOutsideTerminfoVariable(t *testing.T) {
 	srv := startServer(t, echo)
 
 	term := startEditor(t, srv.url,
-		"TERM="+unknownTerm, "TERMINFO="+t.TempDir(), "TERMINFO_DIRS="+writeTerminfo(t))
+		"TERM="+unknownTerm, "TERMINFO="+t.TempDir(), "TERMINFO_DIRS="+writeTerminfo(t, nil))
 	term.submit(t, "hello")
 	term.waitForReply(t, "hello")
 
