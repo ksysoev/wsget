@@ -605,6 +605,84 @@ func TestOpenOutputFile_Permissions(t *testing.T) {
 	}
 }
 
+func TestSameFileStream(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log")
+	symlink := filepath.Join(dir, "symlink")
+	hardLink := filepath.Join(dir, "hardlink")
+
+	open := func(path string) *os.File {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+
+		return f
+	}
+
+	log, log2, other := open(path), open(path), open(filepath.Join(dir, "other"))
+
+	require.NoError(t, os.Symlink(path, symlink))
+	require.NoError(t, os.Link(path, hardLink))
+
+	closed := open(path)
+	require.NoError(t, closed.Close())
+
+	_, pipe, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pipe.Close() })
+
+	tests := []struct {
+		output  *os.File
+		want    *os.File
+		name    string
+		streams []*os.File
+	}{
+		{name: "stdout", output: open(path), streams: []*os.File{log, other}, want: log},
+		{name: "stderr", output: open(path), streams: []*os.File{other, log}, want: log},
+		{name: "both", output: open(path), streams: []*os.File{log, log2}, want: log},
+		{name: "symbolic link", output: open(symlink), streams: []*os.File{log, other}, want: log},
+		{name: "hard link", output: open(hardLink), streams: []*os.File{log, other}, want: log},
+		{name: "another file", output: open(path), streams: []*os.File{other, pipe}},
+		{name: "same pipe", output: pipe, streams: []*os.File{pipe, pipe}},
+		{name: "closed stream", output: open(path), streams: []*os.File{closed, log}, want: log},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := sameFileStream(tt.output, tt.streams...)
+
+			require.NoError(t, err)
+			assert.Same(t, tt.want, got)
+		})
+	}
+
+	t.Run("closed output file", func(t *testing.T) {
+		_, err := sameFileStream(closed, log)
+
+		assert.ErrorIs(t, err, os.ErrClosed)
+	})
+}
+
+func TestInitRunOptions_OutputFileIsStdout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+
+	log, err := os.Create(path)
+	require.NoError(t, err)
+
+	defer func() { _ = log.Close() }()
+
+	stdout := os.Stdout
+	os.Stdout = log
+
+	defer func() { os.Stdout = stdout }()
+
+	opts, outputFile, err := initRunOptions(&flags{outputFile: path}, false, false)
+
+	require.NoError(t, err)
+	assert.Nil(t, outputFile, "the caller must neither empty nor close stdout")
+	assert.Same(t, log, opts.OutputFile)
+}
+
 func TestTruncateOutputFile(t *testing.T) {
 	t.Run("not a regular file", func(t *testing.T) {
 		r, w, err := os.Pipe()

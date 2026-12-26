@@ -437,7 +437,9 @@ func validateArgs(wsURL string, args *flags) error {
 // It returns a pointer to core.RunOptions, the opened output file and an error.
 // The output file is nil if none was requested. It keeps its previous content: the caller empties it with
 // truncateOutputFile once the connection is established, and closes it.
-// It returns an error if it fails to open the specified output file.
+// It is also nil if stdout or stderr is redirected to the same file: the options then hold that stream, which must
+// be neither emptied nor closed.
+// It returns an error if it fails to open or inspect the specified output file.
 func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.RunOptions, outputFile *os.File, err error) {
 	opts = &core.RunOptions{
 		Interactive: interactive,
@@ -449,7 +451,20 @@ func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.Run
 			return nil, nil, fmt.Errorf("fail to open output file: %w", err)
 		}
 
-		opts.OutputFile = outputFile
+		stream, err := sameFileStream(outputFile, os.Stdout, os.Stderr)
+		if err != nil {
+			_ = outputFile.Close()
+
+			return nil, nil, err
+		}
+
+		if stream != nil {
+			_ = outputFile.Close()
+
+			opts.OutputFile, outputFile = stream, nil
+		} else {
+			opts.OutputFile = outputFile
+		}
 	}
 
 	opts.Commands = createCommands(args, inputEnabled)
@@ -472,6 +487,33 @@ func openOutputFile(path string) (*os.File, error) {
 	}
 
 	return f, err
+}
+
+// sameFileStream finds the stream that writes to the same regular file as the output file.
+// Such a file must not be emptied, because it holds what the stream wrote and what was there before. It must also be
+// written through the stream: the output file can have an offset of its own, and both would write over each other.
+// It takes f of type *os.File, the opened output file, and streams, the streams to compare it with, in this order.
+// The files are compared, not their names, so a link to the file counts too. A stream that cannot be inspected
+// counts as another file.
+// It returns the first stream that matches, or nil if there is none or f is not a regular file.
+// It returns an error if the output file cannot be inspected.
+func sameFileStream(f *os.File, streams ...*os.File) (*os.File, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("fail to inspect output file: %w", err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+
+	for _, stream := range streams {
+		if streamInfo, err := stream.Stat(); err == nil && os.SameFile(info, streamInfo) {
+			return stream, nil
+		}
+	}
+
+	return nil, nil
 }
 
 // truncateOutputFile removes the content an earlier run left in the output file.
