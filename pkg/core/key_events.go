@@ -25,8 +25,8 @@ const (
 	KeyArrowUp      Key = 65517
 	KeyArrowDown    Key = 65516
 	KeyTab          Key = 9
-	KeyHome         Key = 65505
-	KeyEnd          Key = 65507
+	KeyHome         Key = 65521
+	KeyEnd          Key = 65520
 	KeyCtrlL        Key = 12
 	KeyCtrlR        Key = 18
 )
