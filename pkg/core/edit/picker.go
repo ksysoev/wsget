@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strings"
+	"unicode"
 
 	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/ksysoev/wsget/pkg/repo/history"
@@ -20,6 +22,8 @@ type FuzzyPicker struct {
 	output  io.Writer
 	input   <-chan core.KeyEvent
 	history HistoryRepo
+	// width returns the number of columns of the terminal, or 0 if it is unknown.
+	width func() int
 }
 
 // NewFuzzyPicker creates a new FuzzyPicker instance.
@@ -27,6 +31,7 @@ func NewFuzzyPicker(output io.Writer, hist HistoryRepo) *FuzzyPicker {
 	return &FuzzyPicker{
 		output:  output,
 		history: hist,
+		width:   func() int { return terminalWidth(output) },
 	}
 }
 
@@ -227,13 +232,38 @@ func (fp *FuzzyPicker) render(query string) error {
 	return fp.renderMatches(query, matches)
 }
 
+// lineWidth returns the number of columns a line of the picker may take. Every line must stay in one terminal row,
+// because the picker counts lines to find its way back to the query.
+func (fp *FuzzyPicker) lineWidth() int {
+	columns := fp.width()
+	if columns <= 0 {
+		return math.MaxInt
+	}
+
+	// The last column is left for the cursor. A terminal has no room for it after a full row.
+	return max(columns-1, 1)
+}
+
+// formatQueryLine returns the prompt and the query. If they take more than columns, only the end of the query is shown,
+// where the cursor is. The prompt is left out if there is no room for the query after it.
+func formatQueryLine(query string, columns int) string {
+	if columns <= len(pickerPrompt) {
+		return cutStart(query, columns)
+	}
+
+	return pickerPrompt + cutStart(query, columns-len(pickerPrompt))
+}
+
 // renderMatches displays the fuzzy picker interface with provided matches.
 func (fp *FuzzyPicker) renderMatches(query string, matches []history.FuzzyMatch) error {
 	// Move cursor to beginning and clear from cursor to end of screen
 	output := "\r\033[K\033[J"
 
+	columns := fp.lineWidth()
+	queryLine := formatQueryLine(query, columns)
+
 	// Show prompt and query
-	output += pickerPrompt + query + "\n"
+	output += queryLine + "\n"
 
 	// Display up to maxDisplayLines matches
 	displayCount := len(matches)
@@ -243,15 +273,15 @@ func (fp *FuzzyPicker) renderMatches(query string, matches []history.FuzzyMatch)
 
 	for i := 0; i < displayCount; i++ {
 		match := matches[i]
-		display := formatMatchLine(match, i == 0)
+		display := formatMatchLine(match, i == 0, columns)
 		output += display + "\n"
 	}
 
 	// Show count if there are more matches
 	if len(matches) > maxDisplayLines {
-		output += fmt.Sprintf("\033[90m... and %d more\033[0m\n", len(matches)-maxDisplayLines)
+		output += fmt.Sprintf("\033[90m%s\033[0m\n", cutEnd(fmt.Sprintf("... and %d more", len(matches)-maxDisplayLines), columns))
 	} else if len(matches) == 0 {
-		output += "\033[90mNo matches\033[0m\n"
+		output += fmt.Sprintf("\033[90m%s\033[0m\n", cutEnd("No matches", columns))
 	}
 
 	// Move cursor back to query line
@@ -261,7 +291,7 @@ func (fp *FuzzyPicker) renderMatches(query string, matches []history.FuzzyMatch)
 	}
 
 	output += fmt.Sprintf("\033[%dA", linesToMove)
-	output += fmt.Sprintf("\r%s%s", pickerPrompt, query)
+	output += "\r" + queryLine
 
 	_, err := fmt.Fprint(fp.output, output)
 
@@ -279,6 +309,8 @@ func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.Fuz
 	// Save the cursor position and move to first match line
 	output := "\0337\r\033[1B\033[K"
 
+	columns := fp.lineWidth()
+
 	displayCount := len(matches)
 	if displayCount > maxDisplayLines {
 		displayCount = maxDisplayLines
@@ -290,7 +322,7 @@ func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.Fuz
 		}
 
 		match := matches[i]
-		display := formatMatchLine(match, i == selectedIdx)
+		display := formatMatchLine(match, i == selectedIdx, columns)
 		output += display
 
 		if i < displayCount-1 {
@@ -306,25 +338,35 @@ func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.Fuz
 	return err
 }
 
-// formatMatchLine formats a match for display with highlighting.
-func formatMatchLine(match history.FuzzyMatch, isSelected bool) string {
-	const maxLineLength = 100
+// formatMatchLine formats a match for display with highlighting, in one line that takes at most columns.
+func formatMatchLine(match history.FuzzyMatch, isSelected bool, columns int) string {
+	const (
+		maxLineLength  = 100
+		marker         = "> "
+		selectedFormat = "\033[7m%s\033[0m" // Reverse video for selection
+	)
 
 	display := match.Request
 	// Truncate long lines (UTF-8 safe)
 	runes := []rune(display)
 	if len(runes) > maxLineLength {
-		display = string(runes[:maxLineLength-3]) + "..."
+		display = string(runes[:maxLineLength-len(ellipsis)]) + ellipsis
 	}
 
-	// Replace newlines with spaces for display
-	display = strings.ReplaceAll(display, "\n", " ")
+	// Replace newlines, tabs and other control characters with spaces for display: they would move the cursor
+	display = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+
+		return r
+	}, display)
 
 	if isSelected {
-		return fmt.Sprintf("\033[7m> %s\033[0m", display) // Reverse video for selection
+		return fmt.Sprintf(selectedFormat, cutEnd(marker+display, columns))
 	}
 
-	return fmt.Sprintf("  %s", display)
+	return cutEnd("  "+display, columns)
 }
 
 // clearPicker clears the picker interface from the screen.
