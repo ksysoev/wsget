@@ -96,7 +96,7 @@ func TestDownload_MacroWorksInNextSession(t *testing.T) {
 }
 
 func TestDownload_RejectsFile(t *testing.T) {
-	// Every file but the one with invalid YAML is a valid macro file apart from the reason it is rejected for.
+	// Every file but the ones with invalid YAML and a null document is a valid macro file apart from the reason it is rejected for.
 	valid := macroFile(serverDomain, "greet", "send hello")
 	tooLarge := padded(valid, maxMacroSize+1)
 
@@ -126,6 +126,13 @@ func TestDownload_RejectsFile(t *testing.T) {
 				_, _ = io.WriteString(w, strings.Replace(valid, `version: "1"`, `version: "2"`, 1))
 			},
 			reason: "unsupported macro version: 2",
+		},
+		{
+			name: "null document",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "null\n")
+			},
+			reason: "unsupported macro version: ",
 		},
 		{
 			name: "too large, size announced",

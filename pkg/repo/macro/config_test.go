@@ -33,6 +33,11 @@ macro:
 			input:       `version: 2`,
 			expectedErr: "unsupported macro version: 2",
 		},
+		{
+			name:        "null document",
+			input:       "null",
+			expectedErr: "unsupported macro version: ",
+		},
 	}
 
 	for _, tt := range tests {
