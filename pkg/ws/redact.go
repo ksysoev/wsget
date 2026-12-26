@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// The schemes of WebSocket URLs.
+const (
+	schemeWS  = "ws"
+	schemeWSS = "wss"
+)
+
 // errInvalidURL is returned instead of the parser's error, which quotes the URL and with it any secrets in it.
 var errInvalidURL = errors.New("invalid URL: it must look like wss://example.com/path, with special characters percent-encoded")
 
@@ -18,7 +24,7 @@ var errInvalidRedirect = errors.New("server redirected to an invalid URL")
 // The secrets of other addresses can end up in any part: the token of "token:x@example.com" is parsed as the scheme.
 func isWebSocketURL(u *url.URL) bool {
 	switch u.Scheme {
-	case "ws", "wss", "http", "https":
+	case schemeWS, schemeWSS, "http", "https":
 		return u.Host != ""
 	default:
 		return false
@@ -56,14 +62,32 @@ func shownURL(u *url.URL) string {
 	return origin.String() + path
 }
 
+// inStyleOf returns u, the URL of a handshake request, with its scheme in the style of typed, the scheme of the URL that
+// the user gave: ws or wss if typed is one of these, and http or https otherwise. The WebSocket library sends the
+// handshake to http for ws and to https for wss. It never changes u itself, which belongs to the request.
+func inStyleOf(typed string, u *url.URL) *url.URL {
+	if typed != schemeWS && typed != schemeWSS {
+		return u
+	}
+
+	styled := *u
+	styled.Scheme = schemeWS
+
+	if isHTTPS(u) {
+		styled.Scheme = schemeWSS
+	}
+
+	return &styled
+}
+
 // redactURLError removes the secrets of the URL from err, a failure of the WebSocket handshake.
-// It takes requested, the URL of the last request of the handshake, or nil if none was sent. After a redirect it is
-// not the one the user gave. The URL in the HTTP client's error is not used: the client masks only the password in it
+// It takes typed, the scheme of the URL that the user gave, and requested, the URL of the last request of the handshake,
+// or nil if none was sent. After a redirect it is not the one the user gave. The URL in the HTTP client's error is not used: the client masks only the password in it
 // and writes the user name decoded, so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if there is no *url.Error in it, and errInvalidRedirect if the server redirected to an
 // address that cannot be used. Otherwise it returns a *url.Error that keeps the cause and shows the URL as
-// shownURL does.
-func redactURLError(err error, requested *url.URL) error {
+// shownURL does, with the scheme in the style of typed.
+func redactURLError(err error, typed string, requested *url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
 		return err
@@ -79,5 +103,5 @@ func redactURLError(err error, requested *url.URL) error {
 		return errInvalidRedirect
 	}
 
-	return &url.Error{Op: urlErr.Op, URL: shownURL(requested), Err: urlErr.Err}
+	return &url.Error{Op: urlErr.Op, URL: shownURL(inStyleOf(typed, requested)), Err: urlErr.Err}
 }
