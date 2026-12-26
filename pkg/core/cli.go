@@ -322,6 +322,10 @@ func (c *CLI) printMessage(exCtx ExecutionContext, msg Message) error {
 // Key events without a binding are ignored.
 // It returns an error if the bound command fails to be created or executed.
 func (c *CLI) handleKeyEvent(exCtx ExecutionContext, event KeyEvent) error {
+	if event.IsAlt() {
+		return nil
+	}
+
 	switch event.Key {
 	case KeyEsc, KeyCtrlC, KeyCtrlD:
 		return c.createAndExecute(exCtx, "exit", "exit")

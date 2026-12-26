@@ -31,14 +31,14 @@ const (
 // errBadTerminfo is returned for a terminfo entry that is cut short or in a format that is not known.
 var errBadTerminfo = errors.New("unknown terminfo format")
 
-// builtinTerms are the terminals for which the keyboard library has its own keys and reads no terminfo entry.
+// builtinTerms are the terminals for which the keyboard package has its own keys and reads no terminfo entry.
 var builtinTerms = []string{
 	"Eterm", "screen", "xterm", "xterm-256color", "rxvt-unicode", "rxvt-256color", "linux",
 }
 
-// needsApplicationKeys tells whether the keyboard library knows the arrow keys of the current terminal only
-// by what the terminal sends in application mode. The mode must stay off if the library expects the sequences
-// of normal mode, as it does for xterm. The library does not tell what it expects, so this function finds it out
+// needsApplicationKeys tells whether the keyboard package knows the arrow keys of the current terminal only
+// by what the terminal sends in application mode. The mode must stay off if the keyboard package expects the sequences
+// of normal mode, as it does for xterm. The keyboard package does not tell what it expects, so this function finds it out
 // from the same sources: the terminfo entry of the terminal, and the built-in keys if there is none.
 func needsApplicationKeys() bool {
 	term := os.Getenv(termEnv)
@@ -65,7 +65,7 @@ func needsApplicationKeys() bool {
 		strings.Contains(info.capability(keypadXmitCapability), applicationCursorKeys)
 }
 
-// builtinApplicationKeys is needsApplicationKeys for a terminal without a terminfo entry. The library then takes
+// builtinApplicationKeys is needsApplicationKeys for a terminal without a terminfo entry. The keyboard package then takes
 // the first of its built-in terminals whose name is a part of term. Of them, only screen has the sequences
 // of application mode, and it comes after the ones listed here.
 func builtinApplicationKeys(term string) bool {
@@ -79,7 +79,7 @@ func builtinApplicationKeys(term string) bool {
 }
 
 // readTerminfo returns the compiled terminfo entry of term. It searches the same directories in the same order
-// as the keyboard library, which differs from ncurses: a directory in TERMINFO is the only one searched.
+// as the keyboard package, which differs from ncurses: a directory in TERMINFO is the only one searched.
 func readTerminfo(term string) ([]byte, error) {
 	if dir := os.Getenv(terminfoEnv); dir != "" {
 		return readTerminfoFrom(dir, term)
@@ -113,7 +113,7 @@ func readTerminfo(term string) ([]byte, error) {
 }
 
 // readTerminfoFrom returns the entry of term in dir. The entries are in subdirectories named after the first
-// character of the terminal, or after its hexadecimal code, as on macOS. The paths are not cleaned, as in the library:
+// character of the terminal, or after its hexadecimal code, as on macOS. The paths are not cleaned, as in the keyboard package:
 // that would change where ".." after a symbolic link leads.
 func readTerminfoFrom(dir, term string) ([]byte, error) {
 	first := term[:1]

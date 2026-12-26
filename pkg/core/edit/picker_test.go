@@ -88,6 +88,24 @@ func TestFuzzyPicker_Pick_Escape(t *testing.T) {
 	assert.Empty(t, result)
 }
 
+func TestFuzzyPicker_Pick_IgnoresAltShortcut(t *testing.T) {
+	mockHistory := NewMockHistoryRepo(t)
+	mockHistory.EXPECT().FuzzySearch("").Return([]history.FuzzyMatch{{Request: "hi", Score: 100}})
+
+	picker := NewFuzzyPicker(new(bytes.Buffer), mockHistory)
+	input := make(chan core.KeyEvent, 2)
+	picker.SetInput(input)
+
+	input <- core.KeyEvent{Key: core.KeyEsc, Rune: 'b'}
+
+	input <- core.KeyEvent{Key: core.KeyEnter}
+
+	result, err := picker.Pick(t.Context())
+
+	assert.NoError(t, err)
+	assert.Equal(t, "hi", result)
+}
+
 func TestFuzzyPicker_Pick_EnterWithSelection(t *testing.T) {
 	output := new(bytes.Buffer)
 	mockHistory := &MockHistoryRepo{}

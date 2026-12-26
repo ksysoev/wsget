@@ -5,19 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
-	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
+	"github.com/ksysoev/wsget/pkg/input/keyboard"
 )
 
 const (
 	KeyboardBufferSize = 10
 	ttyPath            = "/dev/tty"
-	// sequenceGap is how long the rest of a special key may take to arrive after its first part.
-	// A lone Esc is handled only after it, so it must be too short to notice.
-	sequenceGap = 50 * time.Millisecond
-	// closeAttempts is how often Close asks the library to close the keyboard. A failed attempt takes a millisecond,
+	// closeAttempts is how often Close asks the keyboard package to close the keyboard. A failed attempt takes a millisecond,
 	// so Close gives up after about a second. On a busy machine a few attempts are enough.
 	closeAttempts = 1000
 )
@@ -38,7 +34,7 @@ type KeyHandler interface {
 
 type Keyboard struct {
 	handler KeyHandler
-	// events are the keys that the library reads. It is nil until tryOpen succeeds.
+	// events are the keys that the keyboard package reads. It is nil until tryOpen succeeds.
 	events <-chan keyboard.KeyEvent
 	// applicationKeys tells that tryOpen turned application mode on, so Close has to turn it off.
 	applicationKeys bool
@@ -59,8 +55,8 @@ func (k *Keyboard) Open() error {
 
 // tryOpen opens the keyboard with the terminfo entry that the environment leads to at the moment.
 func (k *Keyboard) tryOpen() error {
-	// The terminal is written to only while the library does not read it. On macOS, opening it a second time
-	// turns off the signal that tells the library about new keys.
+	// The terminal is written to only while the keyboard package does not read it. On macOS, opening it a second time
+	// turns off the signal that tells the keyboard package about new keys.
 	if needsApplicationKeys() {
 		if err := writeToTerminal(applicationCursorKeys); err != nil {
 			return fmt.Errorf("failed to set the mode of the arrow keys: %w", err)
@@ -69,7 +65,7 @@ func (k *Keyboard) tryOpen() error {
 		k.applicationKeys = true
 	}
 
-	// Run must not call GetKeys for the channel: on a busy machine the library does not notice in time that
+	// Run must not call GetKeys for the channel: on a busy machine the keyboard package does not notice in time that
 	// the keyboard is open and opens it again, which loses keys.
 	events, err := keyboard.GetKeys(KeyboardBufferSize)
 	if err != nil {
@@ -84,17 +80,10 @@ func (k *Keyboard) tryOpen() error {
 }
 
 // Run passes the keys to the handler until ctx is cancelled or reading fails. Call Open first.
-// A special key that arrives in parts is passed on as one key, so Esc waits for a moment for what may follow it.
 func (k *Keyboard) Run(ctx context.Context) error {
 	if k.events == nil {
 		return errNotOpen
 	}
-
-	var (
-		joiner sequenceJoiner
-		// gap fires when the rest of a special key is late. It is nil while the joiner keeps nothing.
-		gap <-chan time.Time
-	)
 
 	for {
 		select {
@@ -105,27 +94,15 @@ func (k *Keyboard) Run(ctx context.Context) error {
 				return e.Err
 			}
 
-			k.handle(joiner.next(core.KeyEvent{Key: core.Key(e.Key), Rune: e.Rune}))
+			event := core.KeyEvent{Key: core.Key(e.Key), Rune: e.Rune}
 
-			gap = nil
-			if joiner.pending() {
-				gap = time.After(sequenceGap)
+			// Ctrl+Space has the code zero, so the editors would take it for a character.
+			if event == (core.KeyEvent{}) {
+				continue
 			}
-		case <-gap:
-			gap = nil
 
-			// On a busy machine the rest may have arrived although the time is over.
-			if len(k.events) == 0 {
-				k.handle(joiner.flush())
-			}
+			k.handler.OnKeyEvent(event)
 		}
-	}
-}
-
-// handle passes events to the handler, in order.
-func (k *Keyboard) handle(events []core.KeyEvent) {
-	for _, event := range events {
-		k.handler.OnKeyEvent(event)
 	}
 }
 
@@ -139,10 +116,10 @@ func (k *Keyboard) Close() {
 	k.resetCursorKeys()
 }
 
-// closeKeyboard calls closeLibrary until events is closed, which the library does once it has restored the terminal.
-// The result of closeLibrary does not tell that: on a busy machine the library does not notice in time that
+// closeKeyboard calls closeLibrary until events is closed, which the keyboard package does once it has restored the terminal.
+// The result of closeLibrary does not tell that: on a busy machine the keyboard package does not notice in time that
 // the keyboard is open, and returns no error although it closed nothing.
-// It gives up after closeAttempts calls, so that a library that never closes the keyboard cannot stop the exit.
+// It gives up after closeAttempts calls, so that a package that never closes the keyboard cannot stop the exit.
 func closeKeyboard(closeLibrary func() error, events <-chan keyboard.KeyEvent) {
 	for range closeAttempts {
 		_ = closeLibrary()
