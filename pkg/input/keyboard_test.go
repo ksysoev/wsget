@@ -39,6 +39,44 @@ func TestKeyboard_Close(t *testing.T) {
 	})
 }
 
+func TestCloseKeyboard(t *testing.T) {
+	tests := []struct {
+		name string
+		// closesOn is the call that closes the keyboard. Zero means that none does.
+		closesOn  int
+		buffered  int
+		wantCalls int
+	}{
+		{name: "closed at once", closesOn: 1, wantCalls: 1},
+		{name: "not noticed as open at first", closesOn: 3, wantCalls: 3},
+		{name: "keys are left", closesOn: 3, buffered: KeyboardBufferSize, wantCalls: 3},
+		{name: "never closed", buffered: KeyboardBufferSize, wantCalls: closeAttempts},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			events := make(chan keyboard.KeyEvent, KeyboardBufferSize)
+			for range tt.buffered {
+				events <- keyboard.KeyEvent{Rune: 'a'}
+			}
+
+			calls := 0
+
+			// Like the library, it returns no error when it closes nothing.
+			closeKeyboard(func() error {
+				calls++
+				if calls == tt.closesOn {
+					close(events)
+				}
+
+				return nil
+			}, events)
+
+			assert.Equal(t, tt.wantCalls, calls)
+		})
+	}
+}
+
 func TestKeyboard_Run_NotOpen(t *testing.T) {
 	kb := NewKeyboard(&mockKeyHandler{})
 
