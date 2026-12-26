@@ -198,7 +198,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 // It takes initBuffer of type string, which initializes the editor with existing content.
 // It returns a string containing the final edited content and an error if the editing process fails.
 func (c *executionContext) EditorMode(initBuffer string) (string, error) {
-	return c.cli.editor.Edit(c.ctx, initBuffer)
+	return c.edit(c.cli.editor.Edit, initBuffer)
 }
 
 // CommandMode initiates command mode in the editor with the provided initial buffer.
@@ -212,7 +212,45 @@ func (c *executionContext) CommandMode(initBuffer string) (string, error) {
 // It takes initBuffer of type string, which is the input buffer to initialize the binary edit mode.
 // It returns a string representing the final buffer after editing and an error if binary edit mode fails.
 func (c *executionContext) BinaryMode(initBuffer string) (string, error) {
-	return c.cli.editor.BinaryEdit(c.ctx, initBuffer)
+	return c.edit(c.cli.editor.BinaryEdit, initBuffer)
+}
+
+// edit runs an editor that saves its text when the connection ends.
+// It takes editor, the method of the editor to run, and initBuffer of type string, the text to start with.
+// It returns the result of the editor. If the session is already over and Ctrl+C was pressed but not taken by anyone,
+// it returns errCtrlC without opening the editor: the user ended the session, not the connection.
+func (c *executionContext) edit(editor func(context.Context, string) (string, error), initBuffer string) (string, error) {
+	if c.ctx.Err() != nil && c.cli.keys.hasCtrlC() {
+		return "", errCtrlC
+	}
+
+	ctx, closed := c.editorContext()
+	defer closed()
+
+	return editor(ctx, initBuffer)
+}
+
+// editorContext returns the context for an editor that saves its text when the connection ends.
+// It is cancelled together with the session context and with the same cause. But if the connection ended, the editor
+// first gets the keys that wait in the queue, so that they are not missing in the saved text and Ctrl+C is not missed.
+// Keys that the keyboard has not passed on yet are lost.
+// The caller must call the returned function when the editor is closed.
+func (c *executionContext) editorContext() (ctx context.Context, closed func()) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(c.ctx))
+
+	stop := context.AfterFunc(c.ctx, func() {
+		cause := context.Cause(c.ctx)
+		if errors.Is(cause, ErrConnectionEnded) {
+			c.cli.keys.waitEmpty(ctx.Done())
+		}
+
+		cancel(cause)
+	})
+
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
 }
 
 // CreateCommand creates an Executer from a raw command string.

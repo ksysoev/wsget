@@ -36,6 +36,11 @@ var ErrExit = fmt.Errorf("exit: %w", ErrInterrupted)
 // of them ran. A completed exit command does not count as unfinished.
 var ErrCommandsUnfinished = errors.New("commands not finished")
 
+// ErrConnectionEnded matches, via errors.Is, the cause of a session context that was cancelled because the
+// connection ended, whatever the reason: a normal close by the server, a close with an error or a lost network.
+// A context cancelled by the user or on a signal has another cause.
+var ErrConnectionEnded = errors.New("connection ended")
+
 // unfinishedError marks an error that stopped the commands of RunOptions.Commands before they all finished.
 // It keeps the message of the error it wraps and matches ErrCommandsUnfinished with errors.Is.
 type unfinishedError struct {

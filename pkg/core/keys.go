@@ -18,8 +18,10 @@ var errCtrlC = fmt.Errorf("interrupted by Ctrl+C: %w", ErrExit)
 type keyQueue struct {
 	// interrupt ends the running operation. It is nil while there is none.
 	interrupt func()
-	pending   []KeyEvent
-	mu        sync.Mutex
+	// emptied is closed when the last pending key is taken. It is nil while nobody waits for that.
+	emptied chan struct{}
+	pending []KeyEvent
+	mu      sync.Mutex
 	// delivering tells that a goroutine is handing over the pending keys.
 	delivering bool
 }
@@ -80,10 +82,37 @@ func (q *keyQueue) head() (KeyEvent, bool) {
 		q.pending = nil
 		q.delivering = false
 
+		if q.emptied != nil {
+			close(q.emptied)
+			q.emptied = nil
+		}
+
 		return KeyEvent{}, false
 	}
 
 	return q.pending[0], true
+}
+
+// waitEmpty waits until all the pending keys are taken or done is closed.
+func (q *keyQueue) waitEmpty(done <-chan struct{}) {
+	q.mu.Lock()
+
+	if len(q.pending) == 0 {
+		q.mu.Unlock()
+		return
+	}
+
+	if q.emptied == nil {
+		q.emptied = make(chan struct{})
+	}
+
+	emptied := q.emptied
+	q.mu.Unlock()
+
+	select {
+	case <-emptied:
+	case <-done:
+	}
 }
 
 // onCtrlC sets the function that is called when Ctrl+C is pressed, or nil for none. It must not block.

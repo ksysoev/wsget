@@ -160,7 +160,7 @@ func TestExecutionContext_EditorMode(t *testing.T) {
 	mockEditor := NewMockEditor(t)
 	ctx := context.Background()
 
-	mockEditor.EXPECT().Edit(ctx, "test").Return("test", nil)
+	mockEditor.EXPECT().Edit(mock.Anything, "test").Return("test", nil)
 
 	ec := &executionContext{
 		ctx: ctx,
@@ -719,7 +719,7 @@ func TestExecutionContext_BinaryMode(t *testing.T) {
 			t.Parallel()
 
 			mockEditor := NewMockEditor(t)
-			mockEditor.EXPECT().BinaryEdit(t.Context(), "").Return(tt.editorResult, tt.editorErr)
+			mockEditor.EXPECT().BinaryEdit(mock.Anything, "").Return(tt.editorResult, tt.editorErr)
 
 			excCtx := &executionContext{
 				ctx: t.Context(),

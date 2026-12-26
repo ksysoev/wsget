@@ -207,6 +207,8 @@ If the text takes more rows than the terminal has, the editor shows only the par
 | **Ctrl + R** | Open interactive fuzzy search to find and select from history. It shows up to 10 matches, or fewer in a short terminal. Type more letters to reach the others. |
 | **Tab** | Autocomplete current word from history. |
 
+If the connection ends while you type a request or a binary request, wsget adds the unfinished text to the history before it exits. Press **Up Arrow** in the next session to get it back. An unfinished command is not saved, and neither is text that you leave with **Esc**, **Ctrl + C** or **Ctrl + D**, or when a signal stops wsget.
+
 ### Miscellaneous Shortcuts
 
 | Key/Combination | Action |

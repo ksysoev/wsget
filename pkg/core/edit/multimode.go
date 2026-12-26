@@ -40,6 +40,7 @@ func NewMultiMode(output io.Writer, reqHistory, cmdHistory, binHistory HistoryRe
 		false,
 		WithOpenHook(editorOpenHook),
 		WithCloseHook(editorCloseHook),
+		WithDraftSaving(),
 	)
 
 	binaryMode := NewEditor(
@@ -48,6 +49,7 @@ func NewMultiMode(output io.Writer, reqHistory, cmdHistory, binHistory HistoryRe
 		false,
 		WithOpenHook(binaryEditorOpenHook),
 		WithCloseHook(binaryEditorCloseHook),
+		WithDraftSaving(),
 	)
 
 	return &MultiMode{

@@ -58,6 +58,27 @@ func (e reportedError) Unwrap() error {
 	return e.err
 }
 
+// connectionError marks the error the connection ended with. It becomes the cause of the cancelled session context.
+// It keeps the message of the error it wraps and matches core.ErrConnectionEnded with errors.Is.
+type connectionError struct {
+	err error
+}
+
+// Error returns the message of the wrapped error, unchanged.
+func (e connectionError) Error() string {
+	return e.err.Error()
+}
+
+// Unwrap returns the wrapped error, so errors.Is and errors.As see the cause.
+func (e connectionError) Unwrap() error {
+	return e.err
+}
+
+// Is reports whether target is core.ErrConnectionEnded.
+func (e connectionError) Is(target error) bool {
+	return target == core.ErrConnectionEnded
+}
+
 // createConnectRunner creates a runner function for the connect command.
 // It takes a single parameter args of type *flags.
 // It returns a function that takes a *cobra.Command and a slice of strings, and returns an error.
@@ -215,7 +236,7 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 
 	eg.Go(func() error {
 		if err := wsConn.Connect(ctx); err != nil {
-			connErr = fmt.Errorf("websocket connection failed: %w", err)
+			connErr = connectionError{err: fmt.Errorf("websocket connection failed: %w", err)}
 
 			return connErr
 		}

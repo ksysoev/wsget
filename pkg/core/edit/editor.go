@@ -2,8 +2,10 @@ package edit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/ksysoev/wsget/pkg/core"
@@ -38,7 +40,12 @@ type Editor struct {
 	onClose         func(io.Writer) error
 	buffer          *string
 	fuzzyPicker     *FuzzyPicker
-	isSingleLine    bool
+	// loaded is the text that was last put in the editor by something else than typing, such as the history.
+	loaded string
+	// bufferLoaded is the value loaded had when the text was moved to buffer.
+	bufferLoaded string
+	isSingleLine bool
+	savesDrafts  bool
 }
 
 // NewEditor initializes a new instance of Editor for text editing tasks.
@@ -80,6 +87,7 @@ func (ed *Editor) SetInput(input <-chan core.KeyEvent) {
 // It takes a context ctx of type context.Context for cancellation and an initial buffer initBuffer of type string.
 // It returns the final edited string content or an error if input is unavailable, keyboard stream is closed, or an interrupt occurs.
 // However the editing ends, the text is cleared from the screen before the close hook runs.
+// If ctx is cancelled because the connection ended, an editor with WithDraftSaving adds the unfinished text to the history.
 func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err error) {
 	// Store context for use in handlers
 	ed.ctx = ctx
@@ -100,7 +108,7 @@ func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err 
 	ed.history.ResetPosition()
 	ed.buffer = nil
 
-	if _, err := fmt.Fprint(ed.output, ed.content.ReplaceText(initBuffer)); err != nil {
+	if _, err := fmt.Fprint(ed.output, ed.load(initBuffer)); err != nil {
 		return "", fmt.Errorf("failed to write initial buffer: %w", err)
 	}
 
@@ -111,6 +119,8 @@ func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err 
 	for {
 		select {
 		case <-ctx.Done():
+			ed.saveDraft()
+
 			return "", core.ErrInterrupted
 		case e, ok := <-ed.input:
 			if !ok {
@@ -245,7 +255,7 @@ func (ed *Editor) handleFuzzySearch() (next bool, res string, err error) {
 
 	// If user selected something, replace content
 	if selected != "" {
-		_, _ = fmt.Fprint(ed.output, ed.content.ReplaceText(selected))
+		_, _ = fmt.Fprint(ed.output, ed.load(selected))
 	} else {
 		// Restore original content
 		_, _ = fmt.Fprint(ed.output, ed.content.ReplaceText(currentContent))
@@ -315,6 +325,40 @@ func (ed *Editor) done() string {
 	return req
 }
 
+// load replaces the text with one that the user did not type, and remembers it to tell later whether the user changed it.
+// It takes text of type string, and returns what has to be written to the terminal.
+func (ed *Editor) load(text string) string {
+	ed.loaded = text
+
+	return ed.content.ReplaceText(text)
+}
+
+// saveDraft adds the unfinished text to the history if the editor saves drafts and its context was cancelled
+// because the connection ended. Text that was left with the up arrow and is still kept in the buffer is added too,
+// before the text on the screen, which is then the first one to be recalled.
+func (ed *Editor) saveDraft() {
+	if !ed.savesDrafts || !errors.Is(context.Cause(ed.ctx), core.ErrConnectionEnded) {
+		return
+	}
+
+	if ed.buffer != nil {
+		ed.addDraft(*ed.buffer, ed.bufferLoaded)
+	}
+
+	ed.addDraft(ed.content.String(), ed.loaded)
+}
+
+// addDraft adds text to the history, without the spaces around it, unless it is empty or the same as loaded,
+// the text it was made from.
+func (ed *Editor) addDraft(text, loaded string) {
+	draft := strings.TrimSpace(text)
+	if draft == "" || draft == strings.TrimSpace(loaded) {
+		return
+	}
+
+	ed.history.AddRequest(draft)
+}
+
 // prevFromHistory retrieves the previous request from the history and replaces the current content with it.
 // It does not take any parameters.
 // It prints a bell character if no previous history exists.
@@ -329,9 +373,10 @@ func (ed *Editor) prevFromHistory() {
 	if ed.buffer == nil {
 		buf := ed.content.String()
 		ed.buffer = &buf
+		ed.bufferLoaded = ed.loaded
 	}
 
-	_, _ = fmt.Fprint(ed.output, ed.content.ReplaceText(req))
+	_, _ = fmt.Fprint(ed.output, ed.load(req))
 }
 
 // nextFromHistory retrieves the next request from the history and replaces the current content with it.
@@ -345,12 +390,13 @@ func (ed *Editor) nextFromHistory() {
 		return
 	} else if req == "" {
 		_, _ = fmt.Fprint(ed.output, ed.content.ReplaceText(*ed.buffer))
+		ed.loaded = ed.bufferLoaded
 		ed.buffer = nil
 
 		return
 	}
 
-	_, _ = fmt.Fprint(ed.output, ed.content.ReplaceText(req))
+	_, _ = fmt.Fprint(ed.output, ed.load(req))
 }
 
 // newLineOrDone inserts a newline or marks the editing process as done based on input and editor state.
@@ -405,6 +451,15 @@ func WithOpenHook(hook func(io.Writer) error) Option {
 func WithCloseHook(hook func(io.Writer) error) Option {
 	return func(ed *Editor) {
 		ed.onClose = hook
+	}
+}
+
+// WithDraftSaving makes the editor add the unfinished text to the history when the connection ends during the editing.
+// The context given to Edit must then be cancelled with a cause that matches core.ErrConnectionEnded.
+// It returns an Option function to turn the saving on.
+func WithDraftSaving() Option {
+	return func(ed *Editor) {
+		ed.savesDrafts = true
 	}
 }
 
