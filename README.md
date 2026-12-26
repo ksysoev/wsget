@@ -179,6 +179,7 @@ If the text takes more rows than the terminal has, the editor shows only the par
 | **Right Arrow** | Move the cursor one position to the right. |
 | **Space** | Insert a space character at the current cursor position. |
 | **Enter** | Adds a newline or completes editing (depends on editor mode). |
+| **Ctrl + J** | Add a line break at the cursor. It never sends the request, and does nothing in the command editor. |
 | **Backspace** | Remove the character before the cursor. |
 | **Delete** | Remove the character after the cursor. |
 

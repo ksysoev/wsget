@@ -23,6 +23,7 @@ const (
 	keyCtrlC = "\x03"
 	keyCtrlD = "\x04"
 	keyCtrlR = "\x12"
+	keyCtrlS = "\x13"
 	keyCtrlU = "\x15"
 )
 
