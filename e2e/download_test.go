@@ -258,6 +258,31 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 	}
 }
 
+func TestDownload_KeepsURLSecretsOutOfErrorsAfterRedirect(t *testing.T) {
+	// Nothing listens on this address, so it refuses connections.
+	const refused = "127.0.0.1:1"
+
+	for _, separator := range []string{"?", "#"} {
+		t.Run("password with a slash and a "+separator, func(t *testing.T) {
+			configDir := t.TempDir()
+			url := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				// The same path, without the query string or fragment.
+				http.Redirect(w, r, "http://"+refused+"/alice:PASS", http.StatusFound)
+			})
+
+			res := runWsgetIn(t, configDir, "download", url+"/alice:PASS"+separator+"WORD@example.com/greet.yaml")
+
+			assertFailure(t, res, `Get "http://`+refused+`/***": dial tcp `+refused+`: `)
+
+			for _, secret := range []string{"alice", "PASS", "WORD"} {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+
+			assertNoFiles(t, configDir)
+		})
+	}
+}
+
 func TestDownload_RejectsFile(t *testing.T) {
 	// Every file but the ones with invalid YAML and a null document is a valid macro file apart from the reason it is rejected for.
 	valid := macroFile(serverDomain, "greet", "send hello")

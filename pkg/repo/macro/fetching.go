@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -59,6 +60,7 @@ var errInsecureRedirect = errors.New("refused a redirect that leads from https t
 // Its errors show a URL only without credentials, query string and fragment, because these can hold secrets.
 // A path that contains an @ is shown as *** up to its last @, because it can hold credentials too.
 // If the query string or the fragment contains an @, the whole path is shown as ***, for the same reason.
+// The same holds if the query string or the fragment of an earlier address in a chain of redirects contains an @.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
 func Download(ctx context.Context, path, rawURL string) error {
 	return download(ctx, path, rawURL, downloadTimeout)
@@ -81,17 +83,18 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 		return fmt.Errorf("fail to download macro: %w", errInvalidURL)
 	}
 
-	// The address in use: the user's, or after a redirect the one it leads to, even if that redirect is refused.
-	current := req.URL
+	// The addresses used so far: the user's, and after it the one that each redirect leads to, even if that redirect is
+	// refused. The last one is in use.
+	visited := []*url.URL{req.URL}
 	client := &http.Client{CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		current = next.URL
+		visited = append(visited, next.URL)
 
 		return checkRedirect(next, via)
 	}}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return newFetchError(ctx, reqCtx, timeout, current, err)
+		return newFetchError(ctx, reqCtx, timeout, visited, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -106,7 +109,7 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadSize+1))
 	if err != nil {
-		return newFetchError(ctx, reqCtx, timeout, current, err)
+		return newFetchError(ctx, reqCtx, timeout, visited, err)
 	}
 
 	if len(body) > maxDownloadSize {
@@ -239,11 +242,13 @@ func sourceURL(u *url.URL) string {
 // the path. Valid paths can contain an @ too, and the two cannot be told apart. A percent-encoded @ does not count.
 // If the query string or the fragment contains an @, the whole path is shown as ***, unless it is empty or only a slash:
 // such credentials can also have an unescaped ? or # after the slash, and then the path ends inside them.
-func shownURL(u *url.URL) string {
+// The same holds if one of earlier, the addresses that redirected to u, has such a query string or fragment: a redirect
+// can drop them and keep the path. An @ in the path of an earlier address does not count.
+func shownURL(u *url.URL, earlier ...*url.URL) string {
 	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
 	path := u.EscapedPath()
 
-	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.EscapedFragment(), "@") {
+	if hasAtAfterPath(u) || slices.ContainsFunc(earlier, hasAtAfterPath) {
 		if path != "" && path != "/" {
 			path = "/***"
 		}
@@ -252,6 +257,11 @@ func shownURL(u *url.URL) string {
 	}
 
 	return origin.String() + path
+}
+
+// hasAtAfterPath reports whether the query string or the fragment of u contains an @. A percent-encoded @ does not count.
+func hasAtAfterPath(u *url.URL) bool {
+	return strings.Contains(u.RawQuery, "@") || strings.Contains(u.EscapedFragment(), "@")
 }
 
 // modeFile is an open file whose mode can be read and changed.
@@ -317,11 +327,12 @@ func newTooLargeError() error {
 
 // newFetchError builds the error for a request or a response body read that failed.
 // It takes ctx, the caller's context, reqCtx, the request's context that carries the time limit,
-// timeout of type time.Duration, that limit, current, the address in use, and err, the failure itself.
+// timeout of type time.Duration, that limit, visited, the addresses used so far as redactURLError takes them,
+// and err, the failure itself.
 // It must not be used for a failure to parse or validate the file: those are not caused by the contexts.
 // It returns an error that wraps ctx's error when the caller's context is done, context.DeadlineExceeded
 // when only the time limit expired, and err without the secrets of its URL otherwise.
-func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, current *url.URL, err error) error {
+func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, visited []*url.URL, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("fail to download macro: %w", ctxErr)
 	}
@@ -330,20 +341,23 @@ func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, current *
 		return fmt.Errorf("fail to download macro: timed out after %s: %w", timeout, context.DeadlineExceeded)
 	}
 
-	return fmt.Errorf("fail to download macro: %w", redactURLError(err, current))
+	return fmt.Errorf("fail to download macro: %w", redactURLError(err, visited))
 }
 
 // redactURLError removes the secrets of the URL from err, a failure of the HTTP client.
-// It takes current, the address in use when it failed. After a redirect it is not the one the user gave.
+// It takes visited, the addresses used so far in their order: the user's, which is always there, and those that redirects
+// led to. The last one was in use when it failed.
 // The URL in the client's error is not used: the client masks only the password in it and writes the user name decoded,
 // so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if it is not a *url.Error, errInvalidRedirect if the server redirected to an address
-// that cannot be used, and otherwise a *url.Error that keeps the cause and shows current as shownURL does.
-func redactURLError(err error, current *url.URL) error {
+// that cannot be used, and otherwise a *url.Error that keeps the cause and shows the last address as shownURL does.
+func redactURLError(err error, visited []*url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
 		return err
 	}
+
+	current, earlier := visited[len(visited)-1], visited[:len(visited)-1]
 
 	// The client has no error type for a redirect address that cannot be parsed, so only its text tells it apart.
 	// The user's own URL is already checked, so another unusable one comes from a redirect too.
@@ -351,5 +365,5 @@ func redactURLError(err error, current *url.URL) error {
 		return errInvalidRedirect
 	}
 
-	return &url.Error{Op: urlErr.Op, URL: shownURL(current), Err: urlErr.Err}
+	return &url.Error{Op: urlErr.Op, URL: shownURL(current, earlier...), Err: urlErr.Err}
 }
