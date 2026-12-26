@@ -28,7 +28,7 @@ const (
 	keypadXmitCapability = 89 // smkx: what makes the terminal send the keys that the entry lists.
 )
 
-// errBadTerminfo is returned for a terminfo entry in a format that is not known.
+// errBadTerminfo is returned for a terminfo entry that is cut short or in a format that is not known.
 var errBadTerminfo = errors.New("unknown terminfo format")
 
 // builtinTerms are the terminals for which the keyboard library has its own keys and reads no terminfo entry.

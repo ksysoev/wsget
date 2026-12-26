@@ -113,6 +113,18 @@ func TestArrows_TerminfoEntryAsksForApplicationMode(t *testing.T) {
 	}
 }
 
+func TestArrows_ModeIsOffAfterKeyboardFails(t *testing.T) {
+	srv := startHangingServer(t)
+	dir := writeTerminfo(t, applicationKeys)
+	breakTerminfo(t, dir)
+
+	term := startTerminal(t, []string{"TERM=" + unknownTerm, "TERMINFO=" + dir, "TERMINFO_DIRS="}, srv.url)
+	res := term.wait(t)
+
+	assert.Equal(t, 1, res.exitCode, res.output())
+	assert.Contains(t, res.stdout, applicationKeysOn+applicationKeysOff+"Error: keyboard input failed: ")
+}
+
 func TestArrows_XtermKeepsNormalMode(t *testing.T) {
 	srv := startServer(t, echo)
 

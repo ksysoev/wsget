@@ -79,6 +79,30 @@ func writeTerminfo(t *testing.T, capabilities map[int]string) string {
 	return dir
 }
 
+// breakTerminfo damages the entry that writeTerminfo wrote to dir: the value of its last capability, the F12 key,
+// is now past the end of the file. wsget can still read the arrow keys, but fails to open the keyboard.
+func breakTerminfo(t *testing.T, dir string) {
+	t.Helper()
+
+	const (
+		headerSize = 12
+		f12Offset  = headerSize + len(unknownTerm) + 1 + 2*217
+	)
+
+	path := filepath.Join(dir, unknownTerm[:1], unknownTerm)
+
+	entry, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read a terminfo entry: %v", err)
+	}
+
+	endian.LittleEndian.PutUint16(entry[f12Offset:], 0x7000)
+
+	if err := os.WriteFile(path, entry, 0o600); err != nil { //nolint:gosec // a temporary directory
+		t.Fatalf("failed to write a terminfo entry: %v", err)
+	}
+}
+
 func TestTerminfo_EntryOutsideTerminfoVariable(t *testing.T) {
 	srv := startServer(t, echo)
 
