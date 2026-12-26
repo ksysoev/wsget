@@ -3,11 +3,13 @@ package macro
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -302,4 +304,222 @@ func TestDownload_SavesFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(saved), "example.com")
 	assert.Contains(t, string(saved), httpServ.URL)
+}
+
+func TestDownload_KeepsURLSecretsOutOfFile(t *testing.T) {
+	const validConfig = "version: 1\nsource: old\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	var gotQuery, gotUser, gotPassword string
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		gotUser, gotPassword, _ = r.BasicAuth()
+
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	path := filepath.Join(t.TempDir(), "macro.yaml")
+	host := strings.TrimPrefix(httpServ.URL, "http://")
+
+	require.NoError(t, Download(context.Background(), path, "http://alice:PASSWORD@"+host+"/macro.yaml?token=SECRET#FRAGMENT"))
+
+	// The server still needs the secrets to authorize the request.
+	assert.Equal(t, "token=SECRET", gotQuery)
+	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, "PASSWORD", gotPassword)
+
+	file, err := os.Open(path)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = file.Close() })
+
+	cfg, err := newConfig(file)
+	require.NoError(t, err)
+	assert.Equal(t, httpServ.URL+"/macro.yaml", cfg.Source)
+}
+
+func TestSourceURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		url      string
+		expected string
+	}{
+		{name: "nothing to remove", url: "https://example.com:8080/a/macro.yaml", expected: "https://example.com:8080/a/macro.yaml"},
+		{name: "no path", url: "https://example.com?token=SECRET", expected: "https://example.com"},
+		{name: "query string", url: "https://example.com/macro.yaml?token=SECRET", expected: "https://example.com/macro.yaml"},
+		{name: "empty query string", url: "https://example.com/macro.yaml?", expected: "https://example.com/macro.yaml"},
+		{name: "token as user", url: "https://SECRET@example.com/macro.yaml", expected: "https://example.com/macro.yaml"},
+		{name: "fragment", url: "https://example.com/macro.yaml#SECRET", expected: "https://example.com/macro.yaml"},
+		{name: "escaped path", url: "https://example.com/a%2Fb/my%20macro.yaml?x=1", expected: "https://example.com/a%2Fb/my%20macro.yaml"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, tt.url, http.NoBody)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.expected, sourceURL(req.URL))
+		})
+	}
+}
+
+func TestDownload_FileIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, validConfig)
+	}))
+	t.Cleanup(httpServ.Close)
+
+	tests := []struct {
+		name     string
+		mode     os.FileMode // mode of the existing file, 0 when there is none
+		expected os.FileMode
+		symlink  bool
+	}{
+		{name: "new file", expected: 0o600},
+		{name: "existing file others can read", mode: 0o644, expected: 0o600},
+		{name: "existing file others can write", mode: 0o666, expected: 0o600},
+		{name: "existing private file", mode: 0o600, expected: 0o600},
+		{name: "owner permissions are kept", mode: 0o755, expected: 0o700},
+		{name: "target of a symbolic link", mode: 0o644, expected: 0o600, symlink: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "macro.yaml")
+			target := path
+
+			if tt.symlink {
+				target = filepath.Join(t.TempDir(), "target.yaml")
+				require.NoError(t, os.Symlink(target, path))
+			}
+
+			if tt.mode != 0 {
+				// The old content is longer than the new one, so a leftover would show.
+				require.NoError(t, os.WriteFile(target, []byte(strings.Repeat("# old\n", 100)), 0o600))
+				// Chmod sets the mode exactly, whatever the umask is.
+				require.NoError(t, os.Chmod(target, tt.mode))
+			}
+
+			require.NoError(t, Download(context.Background(), path, httpServ.URL))
+
+			info, err := os.Lstat(target)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, info.Mode().Perm())
+
+			saved, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(saved), "example.com")
+			assert.NotContains(t, string(saved), "# old")
+
+			if tt.symlink {
+				link, err := os.Lstat(path)
+				require.NoError(t, err)
+				assert.Equal(t, os.ModeSymlink, link.Mode().Type())
+			}
+		})
+	}
+}
+
+// fakeFile is an open file that reports a fixed mode and whose operations can fail.
+type fakeFile struct {
+	os.FileInfo
+	chmodErr error
+	writeErr error
+	closeErr error
+	bytes.Buffer
+	mode   os.FileMode
+	closed bool
+}
+
+func (f *fakeFile) Stat() (os.FileInfo, error) { return f, nil }
+
+func (f *fakeFile) Mode() os.FileMode { return f.mode }
+
+func (f *fakeFile) Chmod(mode os.FileMode) error {
+	if f.chmodErr != nil {
+		return f.chmodErr
+	}
+
+	f.mode = f.mode.Type() | mode
+
+	return nil
+}
+
+func (f *fakeFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+
+	return f.Buffer.Write(p)
+}
+
+func (f *fakeFile) Close() error {
+	f.closed = true
+
+	return f.closeErr
+}
+
+func TestSaveConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not control access on Windows")
+	}
+
+	const deviceMode = os.ModeDevice | 0o666
+
+	tests := []struct {
+		file         *fakeFile
+		name         string
+		expectedErr  string
+		expectedMode os.FileMode
+		notPrivate   bool
+	}{
+		{name: "file is restricted", file: &fakeFile{mode: 0o644}, expectedMode: 0o600},
+		{name: "device keeps its mode", file: &fakeFile{mode: deviceMode, chmodErr: os.ErrPermission}, expectedMode: deviceMode},
+		{
+			name:         "file that cannot be restricted is saved",
+			file:         &fakeFile{mode: 0o644, chmodErr: os.ErrPermission},
+			expectedMode: 0o644,
+			expectedErr:  ErrNotPrivate.Error() + ": permission denied",
+			notPrivate:   true,
+		},
+		{
+			name:         "failed write is not reported as saved",
+			file:         &fakeFile{mode: 0o644, chmodErr: os.ErrPermission, writeErr: io.ErrShortWrite},
+			expectedMode: 0o644,
+			expectedErr:  "fail to write macro: yaml: write error: short write",
+		},
+		{
+			name:         "failed close is not reported as saved",
+			file:         &fakeFile{mode: 0o644, chmodErr: os.ErrPermission, closeErr: io.ErrClosedPipe},
+			expectedMode: 0o644,
+			expectedErr:  "fail to close file: io: read/write on closed pipe",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := saveConfig(tt.file, &config{Version: "1", Domains: []string{"example.com"}})
+
+			if tt.expectedErr != "" {
+				require.EqualError(t, err, tt.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, tt.notPrivate, errors.Is(err, ErrNotPrivate))
+			assert.Equal(t, tt.expectedMode, tt.file.mode)
+			assert.True(t, tt.file.closed)
+
+			if tt.file.writeErr == nil {
+				assert.Contains(t, tt.file.String(), "example.com")
+			}
+		})
+	}
 }

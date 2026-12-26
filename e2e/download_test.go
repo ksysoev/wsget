@@ -95,6 +95,36 @@ func TestDownload_MacroWorksInNextSession(t *testing.T) {
 	}
 }
 
+func TestDownload_KeepsURLSecretsPrivate(t *testing.T) {
+	configDir := t.TempDir()
+	path := macroPath(configDir, "greet.yaml")
+	requests := make(chan string, 1)
+
+	url := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		user, password, _ := r.BasicAuth()
+		requests <- user + ":" + password + " " + r.URL.String()
+
+		_, _ = io.WriteString(w, macroFile(serverDomain, "greet", "send hello"))
+	})
+	host := strings.TrimPrefix(url, "http://")
+
+	res := runWsgetIn(t, configDir, "download", "http://alice:PASSWORD@"+host+"/greet.yaml?token=SECRET", "-n", "greet.yaml")
+
+	assertSuccess(t, res, "")
+	assert.Equal(t, "alice:PASSWORD /greet.yaml?token=SECRET", <-requests)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "source: "+url+"/greet.yaml\n")
+	assert.NotContains(t, string(saved), "alice")
+	assert.NotContains(t, string(saved), "PASSWORD")
+	assert.NotContains(t, string(saved), "SECRET")
+}
+
 func TestDownload_RejectsFile(t *testing.T) {
 	// Every file but the ones with invalid YAML and a null document is a valid macro file apart from the reason it is rejected for.
 	valid := macroFile(serverDomain, "greet", "send hello")

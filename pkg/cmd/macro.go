@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -32,6 +33,7 @@ func createMacroDownloadRunner(args *flags, filename *string) func(cmd *cobra.Co
 // It takes ctx of type context.Context, args of type *flags, name of type *string, and unnamedArgs of type []string.
 // A name without a .yaml or .yml extension gets .yaml added, because sessions load only files with these extensions.
 // Cancelling ctx stops the download; that is an interrupt and not a failure, so it returns nil.
+// A file that is saved but cannot be made private to its owner gives a warning on stderr and no error.
 // It creates the macro directory in the configuration directory when it is missing, as the connect command does.
 // It returns an error if the URL is missing, the name is not a file name, the current user cannot be retrieved, the macro directory or the file creation fails,
 // the download takes longer than its time limit, or the macro download encounters an issue such as invalid YAML
@@ -64,11 +66,24 @@ func runMacroDownloadCommand(ctx context.Context, args *flags, name *string, unn
 
 	path := filepath.Join(dir, fileName)
 
-	if err := macro.Download(ctx, path, url); err != nil && !errors.Is(err, context.Canceled) {
+	return downloadResult(os.Stderr, macro.Download(ctx, path, url))
+}
+
+// downloadResult turns the error of a macro download into the error of the command.
+// It takes stderr of type io.Writer, where a warning goes, and err, the error of the download, which can be nil.
+// A file that is saved but not private to its owner writes one warning line to stderr and is not a failure,
+// and neither is a cancelled download. It returns any other error unchanged.
+func downloadResult(stderr io.Writer, err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return nil
+	case errors.Is(err, macro.ErrNotPrivate):
+		_, _ = fmt.Fprintf(stderr, "Warning: %v\n", err)
+
+		return nil
+	default:
 		return err
 	}
-
-	return nil
 }
 
 // macroFileName returns the file name to save a macro file called name under.
