@@ -413,6 +413,67 @@ func (_c *MockExecutionContext_Print_Call) RunAndReturn(run func(string, ...colo
 	return _c
 }
 
+// PrintText provides a mock function with given fields: data, attr
+func (_m *MockExecutionContext) PrintText(data string, attr ...color.Attribute) error {
+	_va := make([]interface{}, len(attr))
+	for _i := range attr {
+		_va[_i] = attr[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, data)
+	_ca = append(_ca, _va...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PrintText")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string, ...color.Attribute) error); ok {
+		r0 = rf(data, attr...)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockExecutionContext_PrintText_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PrintText'
+type MockExecutionContext_PrintText_Call struct {
+	*mock.Call
+}
+
+// PrintText is a helper method to define mock.On call
+//   - data string
+//   - attr ...color.Attribute
+func (_e *MockExecutionContext_Expecter) PrintText(data interface{}, attr ...interface{}) *MockExecutionContext_PrintText_Call {
+	return &MockExecutionContext_PrintText_Call{Call: _e.mock.On("PrintText",
+		append([]interface{}{data}, attr...)...)}
+}
+
+func (_c *MockExecutionContext_PrintText_Call) Run(run func(data string, attr ...color.Attribute)) *MockExecutionContext_PrintText_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]color.Attribute, len(args)-1)
+		for i, a := range args[1:] {
+			if a != nil {
+				variadicArgs[i] = a.(color.Attribute)
+			}
+		}
+		run(args[0].(string), variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *MockExecutionContext_PrintText_Call) Return(_a0 error) *MockExecutionContext_PrintText_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockExecutionContext_PrintText_Call) RunAndReturn(run func(string, ...color.Attribute) error) *MockExecutionContext_PrintText_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // PrintToFile provides a mock function with given fields: data
 func (_m *MockExecutionContext) PrintToFile(data string) error {
 	ret := _m.Called(data)

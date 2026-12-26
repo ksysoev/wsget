@@ -95,6 +95,9 @@ type CommandFactory interface {
 
 type ExecutionContext interface {
 	Print(data string, attr ...color.Attribute) error
+	// PrintText is Print for text that can hold control characters, such as text from a macro file.
+	// If the output is a terminal, they are escaped, so data must not hold color codes of its own.
+	PrintText(data string, attr ...color.Attribute) error
 	PrintToFile(data string) error
 	FormatMessage(msg Message, noColor bool) (string, error)
 	SendRequest(req string) error

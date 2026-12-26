@@ -36,6 +36,18 @@ func (c *executionContext) Print(data string, attr ...color.Attribute) error {
 	return err
 }
 
+// PrintText writes the given data to the CLI's output like Print, for text that can hold control characters.
+// It takes data of type string, which must not hold color codes of its own, and attr, the attributes for styling.
+// If the output is a terminal, the control characters in data are escaped, and the styling still works.
+// It returns an error if writing to the CLI's output fails.
+func (c *executionContext) PrintText(data string, attr ...color.Attribute) error {
+	if terminal.IsTerminal(c.cli.output) {
+		data = terminal.EscapeControls(data)
+	}
+
+	return c.Print(data, attr...)
+}
+
 // PrintToFile writes the given data to the specified output file in the execution context.
 // It takes data of type string, which is the content to be written to the file.
 // The data is written as it is, unless the output file is a terminal, such as /dev/tty: there its control characters

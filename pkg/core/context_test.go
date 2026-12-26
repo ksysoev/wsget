@@ -159,6 +159,51 @@ func TestExecutionContext_Print(t *testing.T) {
 	}
 }
 
+func TestExecutionContext_PrintText(t *testing.T) {
+	const data = "a\x1b[2Jb\a\rc\u009b\n\té\n"
+
+	// The colors are off by default when the tests do not run on a terminal.
+	noColor := color.NoColor
+	color.NoColor = false
+
+	t.Cleanup(func() { color.NoColor = noColor })
+
+	t.Run("kept in a pipe", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+
+		defer func() { _ = reader.Close() }()
+
+		err = (&executionContext{cli: &CLI{output: writer}}).PrintText(data, color.FgRed)
+		require.NoError(t, writer.Close())
+		require.NoError(t, err)
+
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		assert.Equal(t, "\x1b[31m"+data+"\x1b[0m", string(content))
+	})
+
+	t.Run("escaped on a terminal", func(t *testing.T) {
+		user, program, err := pty.Open()
+		require.NoError(t, err)
+
+		defer func() {
+			_ = program.Close()
+			_ = user.Close()
+		}()
+
+		require.NoError(t, (&executionContext{cli: &CLI{output: program}}).PrintText(data, color.FgRed))
+
+		// The terminal adds a carriage return before every newline.
+		want := "\x1b[31m" + `a\u001b[2Jb\u0007\u000dc\u009b` + "\r\n\té\r\n\x1b[0m"
+		shown := make([]byte, len(want))
+
+		_, err = io.ReadFull(user, shown)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(shown))
+	})
+}
+
 func TestExecutionContext_EditorMode(t *testing.T) {
 	mockEditor := NewMockEditor(t)
 	ctx := context.Background()
