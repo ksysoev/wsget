@@ -63,6 +63,18 @@ func TestConnection_Connect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
+			name:     "encoded space in the user name",
+			url:      "ws://SECRET%20SECRET:SECRET@" + refused + "/feed",
+			expected: `Get "http://` + refused + `/feed": dial tcp ` + refused,
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
+			name:     "encoded slash in the user name",
+			url:      "ws://SECRET%2FSECRET:SECRET@" + refused + "/feed",
+			expected: `Get "http://` + refused + `/feed": dial tcp ` + refused,
+			cause:    syscall.ECONNREFUSED,
+		},
+		{
 			name:     "redirect to an address that refuses connections",
 			url:      redirectTo("wss://SECRET@" + refused + "/other?signature=SECRET"),
 			expected: `Get "https://` + refused + `/other": dial tcp ` + refused,

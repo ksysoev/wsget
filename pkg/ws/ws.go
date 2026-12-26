@@ -129,8 +129,16 @@ func (c *Connection) Connect(ctx context.Context) error {
 		return fmt.Errorf("onMessage callback is not set")
 	}
 
+	// The client and the options are copied, so that concurrent calls do not share the recorder.
+	httpCli := *c.opts.HTTPClient
+	recorder := &urlRecorder{next: httpCli.Transport}
+	httpCli.Transport = recorder
+
+	opts := *c.opts
+	opts.HTTPClient = &httpCli
+
 	startTime := time.Now()
-	ws, resp, err := websocket.Dial(ctx, c.url.String(), c.opts)
+	ws, resp, err := websocket.Dial(ctx, c.url.String(), &opts)
 
 	if c.output != nil {
 		handshakeDuration := time.Since(startTime)
@@ -139,7 +147,7 @@ func (c *Connection) Connect(ctx context.Context) error {
 	}
 
 	if err != nil {
-		err = handleError(redactURLError(err))
+		err = handleError(redactURLError(err, recorder.last))
 		if err != nil {
 			return fmt.Errorf("failed to dial WebSocket: %w", err)
 		}

@@ -2,6 +2,7 @@ package ws
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 )
@@ -24,30 +25,45 @@ func isWebSocketURL(u *url.URL) bool {
 	}
 }
 
+// urlRecorder is an http.RoundTripper that remembers the URL of the last request it passed to next.
+// It is not safe for concurrent use: every handshake needs its own.
+type urlRecorder struct {
+	next http.RoundTripper
+	last *url.URL
+}
+
+// RoundTrip records the URL of req and passes req to the next http.RoundTripper.
+// It returns the response and the error of that one unchanged.
+func (r *urlRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.last = req.URL
+
+	return r.next.RoundTrip(req)
+}
+
 // redactURLError removes the secrets of the URL from err, a failure of the WebSocket handshake.
-// The HTTP client masks only the password in the URL of its errors. That URL is the one that failed,
-// which after a redirect is not the one the user gave.
+// It takes requested, the URL of the last request of the handshake, or nil if none was sent. After a redirect it is
+// not the one the user gave. The URL in the HTTP client's error is not used: the client masks only the password in it
+// and writes the user name decoded, so it may not parse, or parse with a part of the user name as the host.
 // It returns err unchanged if there is no *url.Error in it, and errInvalidRedirect if the server redirected to an
 // address that cannot be used. Otherwise it returns a *url.Error that keeps the cause and shows only the scheme,
 // host and path of the URL: credentials, the query string and the fragment can hold secrets.
-func redactURLError(err error) error {
+func redactURLError(err error, requested *url.URL) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
 		return err
 	}
 
-	// The client has no error type for this failure, so only its text tells it apart.
-	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
+	if requested == nil {
+		return errInvalidURL
+	}
+
+	// The client has no error type for a redirect address that cannot be parsed, so only its text tells it apart.
+	// The user's own URL is already checked, so another unusable one comes from a redirect too.
+	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") || !isWebSocketURL(requested) {
 		return errInvalidRedirect
 	}
 
-	// The user's own URL is already checked, so an unusable one comes from a redirect.
-	u, parseErr := url.Parse(urlErr.URL)
-	if parseErr != nil || !isWebSocketURL(u) {
-		return errInvalidRedirect
-	}
-
-	shown := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+	shown := url.URL{Scheme: requested.Scheme, Host: requested.Host, Path: requested.Path, RawPath: requested.RawPath}
 
 	return &url.Error{Op: urlErr.Op, URL: shown.String(), Err: urlErr.Err}
 }
