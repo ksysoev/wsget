@@ -1,6 +1,8 @@
 version: "2"
 run:
   issues-exit-code: 1
+  build-tags:
+    - e2e
 linters:
   default: none
   enable:
