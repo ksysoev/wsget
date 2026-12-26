@@ -141,7 +141,7 @@ func TestHistory_FilesAreForOwnerOnly(t *testing.T) {
 					path := filepath.Join(configDir, name)
 					require.NoError(t, os.WriteFile(path, nil, 0o600))
 					// Unlike the mode of a new file, this one does not depend on the umask.
-					require.NoError(t, os.Chmod(path, 0o644)) //nolint:gosec // wsget must take these permissions away
+					require.NoError(t, os.Chmod(path, 0o644))
 				}
 			}
 
