@@ -50,6 +50,8 @@ wsget wss://ws.postman-echo.com/raw  -o output.txt
 
 An existing file is overwritten once the connection is established. If wsget fails to connect, the file keeps its content.
 
+The exception is a file that stdout or stderr is redirected to as well, for example with `-o /dev/stdout >> log` or `-o log >> log`. wsget does not empty it and writes the saved data through that stream, so the file holds everything in the order it was written, after any content it had before.
+
 Headers for the handshake request are given with the -H flag:
 
 ```
