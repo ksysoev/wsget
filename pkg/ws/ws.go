@@ -279,8 +279,9 @@ func (f frame) failureLabel() string {
 // under the mutex, releases the lock and then runs the operation named by kind with
 // the caller's ctx. The payload is ignored for pingFrame.
 // It returns an error if ctx is done before the connection is ready, if there is no
-// connection, or if the operation fails; a failure caused by a canceled context is
-// not reported. ErrConnectionClosed stays detectable with errors.Is.
+// connection, or if the operation fails. A failure caused by a canceled context wraps
+// context.Canceled, so a caller never takes it for a completed operation.
+// ErrConnectionClosed stays detectable with errors.Is.
 // It is safe for concurrent use with Connect, Close and other transmit calls.
 func (c *Connection) transmit(ctx context.Context, kind frame, payload []byte) error {
 	select {
@@ -308,6 +309,11 @@ func (c *Connection) transmit(ctx context.Context, kind frame, payload []byte) e
 		err = ws.Ping(ctx)
 	default:
 		return fmt.Errorf("unsupported frame kind: %d", kind)
+	}
+
+	// handleError drops this error, because a canceled context is the normal end of the read loop.
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: %w", kind.failureLabel(), err)
 	}
 
 	if err = handleError(err); err != nil {

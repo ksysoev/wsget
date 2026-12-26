@@ -81,8 +81,9 @@ func createConnectRunner(args *flags) func(cmd *cobra.Command, args []string) er
 // runConnectCmd establishes a WebSocket connection and starts a CLI client session.
 // It takes ctx of type context.Context, args of type *flags, and unnamedArgs of type []string.
 // It returns an error if the arguments are invalid or the session cannot be set up, and nil if the session
-// ends the way it was asked to: ctx is cancelled, Ctrl+C is pressed while connecting, an exit command completes, or the server closes the
-// connection normally with no command queued by -r, -w or -i left unfinished.
+// ends the way it was asked to: ctx is cancelled, Ctrl+C is pressed while connecting or while a command runs, an
+// exit command completes, or the server closes the connection normally with no command queued by -r, -w or -i left
+// unfinished.
 // A session that ends with an error writes one "Error: ..." line to stderr and returns that error as a
 // reportedError, so the caller exits with a non-zero code without printing it again.
 func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error {
@@ -288,8 +289,8 @@ type sessionEnd struct {
 
 // sessionError picks the error that explains why a session ended.
 // It takes end of type sessionEnd, what is known about the finished session.
-// It returns nil if an exit command completed or the user cancelled the session: both are the end that was
-// asked for, whatever the connection did at the same time.
+// It returns nil if an exit command completed, Ctrl+C interrupted a command or the user cancelled the session: all
+// are the end that was asked for, whatever the connection did at the same time.
 // If the output file could not be emptied, it returns that error even if the server closed the connection normally:
 // the file still holds the capture of an earlier run.
 // If the server closed the connection normally, it returns errUnfinished when commands queued by -r, -w or -i

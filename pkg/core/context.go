@@ -61,16 +61,22 @@ func (c *executionContext) FormatMessage(msg Message, noColor bool) (string, err
 
 // SendRequest sends a request message through the execution context's WebSocket connection.
 // It takes req of type string, which represents the request to be sent.
-// It returns an error if the WebSocket connection fails to send the request.
+// It returns an error if the WebSocket connection fails to send the request, and one that wraps ErrExit if
+// Ctrl+C interrupts it.
 func (c *executionContext) SendRequest(req string) error {
-	return c.cli.wsConn.Send(c.ctx, req)
+	return c.cli.interruptible(c.ctx, func(ctx context.Context) error {
+		return c.cli.wsConn.Send(ctx, req)
+	})
 }
 
 // SendBinaryRequest sends binary data as a request through the execution context's WebSocket connection.
 // It takes data of type []byte, which represents the binary data to be sent.
-// It returns an error if the WebSocket connection fails to send the binary data.
+// It returns an error if the WebSocket connection fails to send the binary data, and one that wraps ErrExit if
+// Ctrl+C interrupts it.
 func (c *executionContext) SendBinaryRequest(data []byte) error {
-	return c.cli.wsConn.SendBinary(c.ctx, data)
+	return c.cli.interruptible(c.ctx, func(ctx context.Context) error {
+		return c.cli.wsConn.SendBinary(ctx, data)
+	})
 }
 
 // Ping sends a ping through the execution context's WebSocket connection and waits for the pong.
@@ -79,13 +85,19 @@ func (c *executionContext) SendBinaryRequest(data []byte) error {
 // them, oldest first, before waiting for new ones.
 // It returns an error if the ping fails, if the context is cancelled, or if no pong
 // arrives within the ping time limit; the latter wraps context.DeadlineExceeded.
+// If Ctrl+C interrupts the ping, the error wraps ErrExit.
 func (c *executionContext) Ping() error {
+	return c.cli.interruptible(c.ctx, c.ping)
+}
+
+// ping is Ping with parent as the context that cancels it.
+func (c *executionContext) ping(parent context.Context) error {
 	limit := c.cli.pingTimeout
 	if limit <= 0 {
 		limit = DefaultPingTimeout
 	}
 
-	ctx, cancel := context.WithTimeout(c.ctx, limit)
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 
 	// Buffered, so the goroutine never outlives the ping: wsConn.Ping returns once
@@ -99,7 +111,7 @@ func (c *executionContext) Ping() error {
 	for {
 		select {
 		case err := <-done:
-			if ctxErr := c.ctx.Err(); ctxErr != nil {
+			if ctxErr := parent.Err(); ctxErr != nil {
 				return fmt.Errorf("ping interrupted: %w", ctxErr)
 			}
 
@@ -120,12 +132,24 @@ func (c *executionContext) Ping() error {
 // It takes timeout of type time.Duration to define the maximum wait time. If timeout is 0, it waits indefinitely.
 // A message held while a ping was waiting is returned first, without waiting.
 // It returns a Message containing the received data and an error if the context deadline exceeds or other issues occur.
+// If Ctrl+C interrupts the wait, the error wraps ErrExit.
 func (c *executionContext) WaitForResponse(timeout time.Duration) (Message, error) {
+	var msg Message
+
+	err := c.cli.interruptible(c.ctx, func(ctx context.Context) (err error) {
+		msg, err = c.waitForResponse(ctx, timeout)
+
+		return err
+	})
+
+	return msg, err
+}
+
+// waitForResponse is WaitForResponse with ctx as the context that cancels it.
+func (c *executionContext) waitForResponse(ctx context.Context, timeout time.Duration) (Message, error) {
 	if msg, ok := c.cli.takeHeld(); ok {
 		return msg, nil
 	}
-
-	ctx := c.ctx
 
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -145,10 +169,17 @@ func (c *executionContext) WaitForResponse(timeout time.Duration) (Message, erro
 // Sleep waits for the given duration or until the session context is cancelled.
 // It takes d of type time.Duration, the time to wait.
 // It returns nil after the full wait, and an error that wraps the context error
-// if the context is cancelled before or during the wait.
+// if the context is cancelled before or during the wait. If Ctrl+C interrupts the wait, the error wraps ErrExit.
 func (c *executionContext) Sleep(d time.Duration) error {
+	return c.cli.interruptible(c.ctx, func(ctx context.Context) error {
+		return sleep(ctx, d)
+	})
+}
+
+// sleep waits for d or until ctx is cancelled. See Sleep for what it returns.
+func sleep(ctx context.Context, d time.Duration) error {
 	// Checked first so that a cancelled context always wins, even for a zero duration.
-	if err := c.ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("sleep interrupted: %w", err)
 	}
 
@@ -158,8 +189,8 @@ func (c *executionContext) Sleep(d time.Duration) error {
 	select {
 	case <-timer.C:
 		return nil
-	case <-c.ctx.Done():
-		return fmt.Errorf("sleep interrupted: %w", c.ctx.Err())
+	case <-ctx.Done():
+		return fmt.Errorf("sleep interrupted: %w", ctx.Err())
 	}
 }
 

@@ -26,7 +26,8 @@ const (
 // Ctrl+C, by a completed exit command (see ErrExit), or by the editor when the session context is cancelled.
 var ErrInterrupted = fmt.Errorf("interrupted")
 
-// ErrExit is returned by a completed exit command: the session ends because it was asked to.
+// ErrExit is returned by a completed exit command, and by a command that Ctrl+C interrupted: the session ends
+// because it was asked to.
 // It wraps ErrInterrupted, so errors.Is matches both.
 var ErrExit = fmt.Errorf("exit: %w", ErrInterrupted)
 
@@ -68,6 +69,7 @@ type CLI struct {
 	// held keeps the messages received while a ping waited for its pong, oldest first.
 	// It is only used by the goroutine that runs commands.
 	held        []Message
+	keys        keyQueue
 	pingTimeout time.Duration
 }
 
@@ -100,7 +102,7 @@ type ExecutionContext interface {
 	Ping() error
 	// Sleep waits for d or until the session context is cancelled.
 	// It returns nil after the full wait and an error that wraps the context
-	// error when the wait is cut short.
+	// error when the wait is cut short, or ErrExit when Ctrl+C cuts it short.
 	Sleep(d time.Duration) error
 }
 
@@ -160,10 +162,18 @@ func NewCLI(cmdFactory CommandFactory, wsConn ConnectionHandler, output io.Write
 	return c
 }
 
+// OnKeyEvent takes a key from the keyboard. It never blocks.
+// Ctrl+C interrupts a running command that sends or waits, which ends the session. Any other key pressed
+// while a command runs is kept until the command is done. After Run has returned, keys are dropped.
 func (c *CLI) OnKeyEvent(event KeyEvent) {
 	select {
-	case c.inputStream <- event:
 	case <-c.done:
+		return
+	default:
+	}
+
+	if c.keys.push(event) {
+		go c.keys.deliver(c.inputStream, c.done)
 	}
 }
 
@@ -193,12 +203,14 @@ func (c *CLI) takeHeld() (Message, bool) {
 // messages and executes the command each of them maps to, until ctx is cancelled.
 // Messages held while a ping was waiting are printed before any new event is taken,
 // and before Run returns the error of a failed command, so a failed ping loses none.
+// They are dropped when the session is interrupted, by Ctrl+C or by the cancellation of ctx.
 // It returns nil when ctx is cancelled after opts.Commands finished, and an error if a
 // command fails to be created or executed; a command interrupted by the cancellation fails
 // with an error that wraps the context's error.
 // An error that stopped opts.Commands before they all finished matches ErrCommandsUnfinished:
 // the error of a failed command, or the context's error when ctx is cancelled before the last
-// of them ran. A completed exit command is returned as ErrExit and does not match it.
+// of them ran. A completed exit command, or a command interrupted by Ctrl+C, is returned as ErrExit and
+// does not match it.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	defer func() {
 		close(c.done)
@@ -216,6 +228,13 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	exCtx := newExecutionContext(ctx, c, opts.OutputFile)
 
 	err := c.run(ctx, exCtx, opts.Commands)
+
+	// Ctrl+C that arrives just as a send completes can still close the connection, which cancels ctx. The user
+	// ended the session then, not the connection.
+	if ctx.Err() != nil && c.keys.hasCtrlC() {
+		return errCtrlC
+	}
+
 	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrInterrupted) {
 		c.flushHeld(exCtx)
 	}
@@ -250,7 +269,7 @@ func (c *CLI) run(ctx context.Context, exCtx ExecutionContext, cmds []Executer) 
 		}
 
 		if err := execute(exCtx, cmd); err != nil {
-			// A completed exit is the end the commands asked for, not unfinished work.
+			// A completed exit is the end the commands asked for, and Ctrl+C the end the user asked for.
 			if errors.Is(err, ErrExit) {
 				return err
 			}

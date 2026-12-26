@@ -48,18 +48,35 @@ func TestNewExecutionContext(t *testing.T) {
 	}
 }
 
+// sessionKey marks the context of a test session.
+type sessionKey struct{}
+
+// sessionContext returns a context that inSession recognizes, also in the contexts derived from it.
+func sessionContext(t *testing.T) context.Context {
+	t.Helper()
+
+	return context.WithValue(t.Context(), sessionKey{}, true)
+}
+
+// inSession matches a context derived from sessionContext.
+func inSession() any {
+	return mock.MatchedBy(func(ctx context.Context) bool {
+		return ctx.Value(sessionKey{}) == true
+	})
+}
+
 func TestExecutionContext_SendRequest(t *testing.T) {
 	tests := []struct {
 		name        string
-		setupCLI    func(ctx context.Context) *CLI
+		setupCLI    func() *CLI
 		req         string
 		expectError bool
 	}{
 		{
 			name: "Valid request",
-			setupCLI: func(ctx context.Context) *CLI {
+			setupCLI: func() *CLI {
 				mockWsConn := NewMockConnectionHandler(t)
-				mockWsConn.EXPECT().Send(ctx, "valid request").Return(nil)
+				mockWsConn.EXPECT().Send(inSession(), "valid request").Return(nil)
 
 				return &CLI{
 					wsConn: mockWsConn,
@@ -70,9 +87,9 @@ func TestExecutionContext_SendRequest(t *testing.T) {
 		},
 		{
 			name: "Send failure",
-			setupCLI: func(ctx context.Context) *CLI {
+			setupCLI: func() *CLI {
 				mockWsConn := NewMockConnectionHandler(t)
-				mockWsConn.EXPECT().Send(ctx, "invalid request").Return(fmt.Errorf("send error"))
+				mockWsConn.EXPECT().Send(inSession(), "invalid request").Return(fmt.Errorf("send error"))
 
 				return &CLI{
 					wsConn: mockWsConn,
@@ -85,11 +102,10 @@ func TestExecutionContext_SendRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			cli := tt.setupCLI(ctx)
+			cli := tt.setupCLI()
 			ec := &executionContext{
 				cli: cli,
-				ctx: ctx,
+				ctx: sessionContext(t),
 			}
 
 			err := ec.SendRequest(tt.req)
@@ -656,10 +672,10 @@ func TestExecutionContext_SendBinaryRequest(t *testing.T) {
 			t.Parallel()
 
 			mockWsConn := NewMockConnectionHandler(t)
-			mockWsConn.EXPECT().SendBinary(t.Context(), tt.data).Return(tt.sendErr)
+			mockWsConn.EXPECT().SendBinary(inSession(), tt.data).Return(tt.sendErr)
 
 			excCtx := &executionContext{
-				ctx: t.Context(),
+				ctx: sessionContext(t),
 				cli: &CLI{
 					wsConn: mockWsConn,
 				},

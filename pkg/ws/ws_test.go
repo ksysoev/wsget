@@ -1168,3 +1168,53 @@ func TestConnection_Outbound_ClosedConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestConnection_Outbound_ContextCancelledWhileRunning(t *testing.T) {
+	payload := make([]byte, 32<<20)
+
+	operations := map[string]func(ctx context.Context, conn *Connection) error{
+		"Send":       func(ctx context.Context, conn *Connection) error { return conn.Send(ctx, string(payload)) },
+		"SendBinary": func(ctx context.Context, conn *Connection) error { return conn.SendBinary(ctx, payload) },
+		"Ping":       func(ctx context.Context, conn *Connection) error { return conn.Ping(ctx) },
+	}
+
+	for name, run := range operations {
+		t.Run(name, func(t *testing.T) {
+			testEnd := t.Context()
+
+			// The server never reads, so the write fills the buffers and blocks, and the ping gets no pong.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+
+				defer func() { _ = c.CloseNow() }()
+
+				<-testEnd.Done()
+			}))
+			t.Cleanup(server.Close)
+
+			conn, err := New("ws"+server.URL[len("http"):], &Options{})
+			assert.NoError(t, err)
+
+			conn.SetOnMessage(func(context.Context, []byte, bool) {})
+
+			go func() { _ = conn.Connect(testEnd) }()
+
+			select {
+			case <-conn.Ready():
+			case <-time.After(5 * time.Second):
+				t.Fatal("not connected")
+			}
+
+			ctx, cancel := context.WithCancel(testEnd)
+			defer cancel()
+
+			timer := time.AfterFunc(100*time.Millisecond, cancel)
+			defer timer.Stop()
+
+			assert.ErrorIs(t, run(ctx, conn), context.Canceled)
+		})
+	}
+}
