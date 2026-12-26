@@ -62,6 +62,19 @@ func (m *Repo) merge(macro *Repo) error {
 	return nil
 }
 
+// matchesHost reports whether one of the macro's domains is the given host or a parent domain of it.
+// The domain example.com matches example.com and api.example.com, but not notexample.com.
+// A domain with a leading dot, such as .example.com, matches only the subdomains.
+func (m *Repo) matchesHost(host string) bool {
+	for _, domain := range m.domains {
+		if host == domain || strings.HasSuffix(host, "."+strings.TrimPrefix(domain, ".")) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Get returns the Executer associated with the given name, or an error if the name is not found.
 func (m *Repo) Get(name, argString string) (core.Executer, error) {
 	if cmd, ok := m.macro[name]; ok {
@@ -118,6 +131,7 @@ func LoadFromFile(path string) (r *Repo, err error) {
 // It returns a pointer to a Repo containing merged macros for the domain, or an error in case of failure.
 // Errors may occur if the directory cannot be read, files cannot be parsed, or macros fail to merge.
 // Ignores non-YAML files, directories, and files without a matching domain.
+// A file matches when one of its domains is the target domain or a parent domain of it.
 func LoadMacroForDomain(macroDir, domain string) (*Repo, error) {
 	files, err := os.ReadDir(macroDir)
 	if err != nil {
@@ -136,16 +150,7 @@ func LoadMacroForDomain(macroDir, domain string) (*Repo, error) {
 			return nil, fmt.Errorf("failed to load macro from file %q: %w", file.Name(), err)
 		}
 
-		hasDomain := false
-
-		for _, fileDomain := range fileMacro.domains {
-			if strings.HasSuffix(domain, fileDomain) {
-				hasDomain = true
-				break
-			}
-		}
-
-		if !hasDomain {
+		if !fileMacro.matchesHost(domain) {
 			continue
 		}
 

@@ -16,6 +16,8 @@ const (
 	serverDomain = "127.0.0.1"
 	// otherDomain is a host no test connects to.
 	otherDomain = "example.com"
+	// endingDomain is not the host of the servers, but the host ends with the same characters.
+	endingDomain = "7.0.0.1"
 )
 
 // macroFile returns the content of a macro file for domain with one macro, name, that runs commands.
@@ -63,12 +65,14 @@ func TestMacro_RunsInScriptWithArguments(t *testing.T) {
 
 func TestMacro_ForOtherDomainIsUnknown(t *testing.T) {
 	tests := []struct {
-		name string
+		name   string
+		domain string
 		// matching tells that the config directory also has a macro file for the server's host.
 		matching bool
 	}{
-		{name: "no macro for the host"},
-		{name: "another macro for the host", matching: true},
+		{name: "no macro for the host", domain: otherDomain},
+		{name: "another macro for the host", domain: otherDomain, matching: true},
+		{name: "domain that only shares the ending of the host", domain: endingDomain},
 	}
 
 	for _, tt := range tests {
@@ -76,7 +80,7 @@ func TestMacro_ForOtherDomainIsUnknown(t *testing.T) {
 			srv := startServer(t, silent)
 			configDir := t.TempDir()
 
-			writeMacro(t, configDir, "other.yaml", macroFile(otherDomain, "greet", "send hello"))
+			writeMacro(t, configDir, "other.yaml", macroFile(tt.domain, "greet", "send hello"))
 
 			if tt.matching {
 				writeMacro(t, configDir, "matching.yaml", macroFile(serverDomain, "part", "send bye"))
@@ -91,16 +95,29 @@ func TestMacro_ForOtherDomainIsUnknown(t *testing.T) {
 	}
 }
 
-func TestMacro_NullFileFailsSession(t *testing.T) {
-	srv := startServer(t, silent)
-	configDir := t.TempDir()
+func TestMacro_InvalidFileFailsSession(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		reason  string
+	}{
+		{name: "null document", content: "null\n", reason: "unsupported macro version: "},
+		{name: "empty domain", content: macroFile(`""`, "greet", "send hello"), reason: "empty domain is not allowed"},
+	}
 
-	writeMacro(t, configDir, "null.yaml", "null\n")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startServer(t, silent)
+			configDir := t.TempDir()
 
-	res := runWsgetIn(t, configDir, srv.url, "-i", writeScript(t, "exit"))
+			writeMacro(t, configDir, "invalid.yaml", tt.content)
 
-	assertFailure(t, res, "null.yaml: unsupported macro version: ")
-	assert.Empty(t, srv.messages())
+			res := runWsgetIn(t, configDir, srv.url, "-i", writeScript(t, "exit"))
+
+			assertFailure(t, res, "invalid.yaml: "+tt.reason)
+			assert.Empty(t, srv.messages())
+		})
+	}
 }
 
 func TestConfigDir_ChosenForSession(t *testing.T) {

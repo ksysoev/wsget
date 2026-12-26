@@ -554,3 +554,43 @@ macro:
 		})
 	}
 }
+
+func TestMacro_LoadMacroForDomain_HostMatching(t *testing.T) {
+	tests := []struct {
+		name    string
+		domains string
+		host    string
+		want    bool
+	}{
+		{name: "same host", domains: "example.com", host: "example.com", want: true},
+		{name: "subdomain", domains: "example.com", host: "api.example.com", want: true},
+		{name: "nested subdomain", domains: "example.com", host: "v1.api.example.com", want: true},
+		{name: "host with the same ending", domains: "example.com", host: "notexample.com"},
+		{name: "subdomain of a host with the same ending", domains: "example.com", host: "api.notexample.com"},
+		{name: "parent of the domain", domains: "api.example.com", host: "example.com"},
+		{name: "leading dot and a subdomain", domains: ".example.com", host: "api.example.com", want: true},
+		{name: "leading dot and the domain itself", domains: ".example.com", host: "example.com"},
+		{name: "leading dot and a host with the same ending", domains: ".example.com", host: "notexample.com"},
+		{name: "second domain of the file", domains: "other.com, example.com", host: "example.com", want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			macroDir := t.TempDir()
+			content := "version: 1\ndomains: [" + tt.domains + "]\nmacro:\n  test: [exit]\n"
+			require.NoError(t, os.WriteFile(macroDir+"/macro.yaml", []byte(content), 0o600))
+
+			got, err := LoadMacroForDomain(macroDir, tt.host)
+
+			require.NoError(t, err)
+
+			if !tt.want {
+				assert.Nil(t, got)
+				return
+			}
+
+			require.NotNil(t, got)
+			assert.Equal(t, []string{"test"}, got.GetNames())
+		})
+	}
+}
