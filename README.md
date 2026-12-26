@@ -108,7 +108,7 @@ The exit code tells a script whether the session ended the way it was asked to:
 
 | Code | How the session ended |
 |------|-----------------------|
-| `0` | It was interrupted (Ctrl+C or a signal). |
+| `0` | It was interrupted (Ctrl+C, also while connecting, or a signal). |
 | `0` | An `exit` command completed: the end of a script that ends with `exit`, or the reply to `-r ... -w N`. This holds whatever the connection does right after it. |
 | `0` | The server closed the connection normally (close status 1000, or a close frame with no status) and no command given with `-r`, `-w` or `-i` was left unfinished. wsget writes `Connection closed by the server` to stderr. |
 | `1` | Anything reported as `Error: ...` on stderr: a failed connect, a read error (for example a message bigger than `-s`), a close with any other status (including 1001) or a dropped connection, a command or a send that failed, a `wait` that timed out (`-w N` with no reply in time). |

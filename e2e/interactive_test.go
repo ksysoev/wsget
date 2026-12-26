@@ -4,12 +4,16 @@ package e2e
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
+	"golang.org/x/sys/unix"
 )
 
 // The colours of wsget's output in a terminal.
@@ -195,4 +199,109 @@ func TestNoInput_InTerminalOnlyPrintsMessages(t *testing.T) {
 	assert.Equal(t, "<-\r\nfirst\r\nignored\r\n<-\r\nlast\r\n"+strings.ReplaceAll(closeNotice, "\n", "\r\n"),
 		colourCode.ReplaceAllString(res.stdout, ""))
 	assert.Empty(t, srv.messages())
+}
+
+// assertUsable checks that wsget left the terminal the way a shell expects it: what is typed is shown and
+// handed over line by line, and the cursor is visible.
+func (term *terminal) assertUsable(t *testing.T, output string) {
+	t.Helper()
+
+	settings, err := term.settings()
+	if assert.NoError(t, err) {
+		assert.NotZero(t, settings.Lflag&unix.ECHO, "typed text is not shown")
+		assert.NotZero(t, settings.Lflag&unix.ICANON, "the terminal is still in raw mode")
+	}
+
+	assert.GreaterOrEqual(t, strings.LastIndex(output, showCursor), strings.LastIndex(output, hideCursor),
+		"the cursor is not visible after the exit")
+}
+
+func TestConnecting_CtrlCEndsSession(t *testing.T) {
+	tests := []struct {
+		name   string
+		before string
+		args   []string
+	}{
+		{name: "alone"},
+		{name: "after other keys", before: "hello" + keyEnter + keyCtrlD},
+		{name: "with a request", args: []string{"-r", "hello", "-w", "5"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startHangingServer(t)
+
+			term := startTerminal(t, nil, append([]string{srv.url, "-t", "0"}, tt.args...)...)
+			term.waitUntil(t, "it opened the keyboard", term.isRaw)
+			term.waitUntil(t, "it sent the handshake", func() bool { return srv.headers() != nil })
+
+			pressed := time.Now()
+
+			term.press(t, tt.before+keyCtrlC)
+			res := term.wait(t)
+
+			assert.Less(t, time.Since(pressed), time.Second)
+			assertSuccess(t, res, "")
+			assert.Empty(t, res.stdout)
+			term.assertUsable(t, res.stdout)
+		})
+	}
+}
+
+func TestConnecting_OtherKeysDoNotStopFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		keys string
+	}{
+		{name: "one letter", keys: "a"},
+		{name: "Enter", keys: keyEnter},
+		{name: "Esc", keys: keyEsc},
+		{name: "Ctrl+D", keys: keyCtrlD},
+		{name: "more than the keyboard buffers hold", keys: strings.Repeat("hello", 100)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startHangingServer(t)
+
+			term := startTerminal(t, nil, srv.url, "-t", "2")
+			term.waitUntil(t, "it opened the keyboard", term.isRaw)
+			term.press(t, tt.keys)
+
+			res := term.wait(t)
+
+			// In a terminal, stderr is part of stdout: the error must be all there is.
+			assert.Equal(t, 1, res.exitCode, res.output())
+			assert.Regexp(t, `^Error: [^\r\n]*context deadline exceeded[^\r\n]*\r\n$`, res.stdout)
+			assert.Equal(t, 1, strings.Count(res.stdout, "context deadline exceeded"), res.output())
+			term.assertUsable(t, res.stdout)
+		})
+	}
+}
+
+func TestConnecting_KeysAreKeptForEditor(t *testing.T) {
+	release := make(chan struct{})
+
+	srv := start(t, echo, func(h http.Handler) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+				h.ServeHTTP(w, r)
+			case <-r.Context().Done():
+			}
+		}))
+	})
+
+	term := startTerminal(t, nil, srv.url)
+	term.waitUntil(t, "it opened the keyboard", term.isRaw)
+	term.press(t, "typed early")
+	close(release)
+
+	term.waitFor(t, showCursor)
+	term.waitFor(t, "typed early")
+	term.submit(t, " and late")
+	term.waitForReply(t, "typed early and late")
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text("typed early and late")}, srv.messages())
 }

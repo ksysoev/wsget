@@ -104,19 +104,30 @@ func startEditorIn(t *testing.T, configDir, url string) *terminal {
 
 // isRaw reports whether the terminal hands over every key at once, which is how wsget reads the keyboard.
 func (term *terminal) isRaw() bool {
+	settings, err := term.settings()
+
+	return err == nil && settings.Lflag&unix.ICANON == 0
+}
+
+// settings returns the current settings of the terminal.
+func (term *terminal) settings() (*unix.Termios, error) {
 	conn, err := term.tty.SyscallConn()
 	if err != nil {
-		return false
+		return nil, err
 	}
 
-	raw := false
+	var (
+		settings *unix.Termios
+		getErr   error
+	)
 
-	err = conn.Control(func(fd uintptr) {
-		settings, err := unix.IoctlGetTermios(int(fd), getTermios)
-		raw = err == nil && settings.Lflag&unix.ICANON == 0
-	})
+	if err := conn.Control(func(fd uintptr) {
+		settings, getErr = unix.IoctlGetTermios(int(fd), getTermios)
+	}); err != nil {
+		return nil, err
+	}
 
-	return err == nil && raw
+	return settings, getErr
 }
 
 // waitFor waits until the terminal shows want after the output matched by earlier calls.
