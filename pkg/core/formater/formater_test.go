@@ -85,6 +85,43 @@ func TestFormat_FormatForFile(t *testing.T) {
 	}
 }
 
+func TestFormat_JSONLookingData(t *testing.T) {
+	formater := NewFormat()
+
+	// Every text here is both valid base64 and valid JSON.
+	tests := []struct {
+		name        string
+		data        string
+		wantMessage string
+		wantFile    string
+		msgType     core.MessageType
+	}{
+		{name: "binary response, exponent", msgType: core.ResponseBinary, data: "1e10", wantMessage: "1e10", wantFile: "1e10"},
+		{name: "binary request, exponent", msgType: core.RequestBinary, data: "1e10", wantMessage: "1e10", wantFile: "1e10"},
+		{
+			name:        "binary response, long number",
+			msgType:     core.ResponseBinary,
+			data:        "12345678901234567890",
+			wantMessage: "12345678901234567890",
+			wantFile:    "12345678901234567890",
+		},
+		{name: "text response", msgType: core.Response, data: "1e10", wantMessage: "10000000000", wantFile: "10000000000"},
+		{name: "text request", msgType: core.Request, data: "1e10", wantMessage: "10000000000", wantFile: "10000000000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			message, err := formater.FormatMessage(tt.msgType, tt.data)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantMessage, message)
+
+			file, err := formater.FormatForFile(tt.msgType, tt.data)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantFile, file)
+		})
+	}
+}
+
 func TestFormat_formatTextMessage(t *testing.T) {
 	formater := NewFormat()
 
