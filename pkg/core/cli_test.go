@@ -935,43 +935,127 @@ func TestCLI_Run_PrintsHeldMessagesWhenPingTimesOut(t *testing.T) {
 	assert.Equal(t, []string{"first", "second"}, printed)
 }
 
-func TestCLI_Run_CancelledDuringPing(t *testing.T) {
-	wsConn := NewMockConnectionHandler(t)
+func TestCLI_Run_PrintsHeldMessagesHoweverSessionEnds(t *testing.T) {
+	errClosed := errors.New("connection closed")
 
-	var onMessageFunc func(context.Context, []byte, bool)
+	pressCtrlC := func(cli *CLI, _ context.CancelFunc) { cli.OnKeyEvent(KeyEvent{Key: KeyCtrlC}) }
+	cancelSession := func(_ *CLI, cancel context.CancelFunc) { cancel() }
 
-	wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
-		onMessageFunc = f
-	})
+	exit := executerFunc(func(ExecutionContext) (Executer, error) { return nil, ErrExit })
+	sleep := executerFunc(func(exCtx ExecutionContext) (Executer, error) { return nil, exCtx.Sleep(time.Minute) })
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	tests := []struct {
+		// duringPing ends the session while the ping waits for its pong. If it is nil, the pong arrives.
+		duringPing func(cli *CLI, cancel context.CancelFunc)
+		// afterPing ends the session while the commands in next run.
+		afterPing func(cli *CLI, cancel context.CancelFunc)
+		pingErr   error
+		wantErr   error
+		name      string
+		next      []Executer
+		// waits is the number of held messages that the commands after the ping take.
+		waits int
+	}{
+		{name: "cancelled during the ping", duringPing: cancelSession, wantErr: context.Canceled},
+		{name: "Ctrl+C during the ping", duringPing: pressCtrlC, wantErr: ErrExit},
+		{
+			name: "Ctrl+C that also closes the connection",
+			duringPing: func(cli *CLI, cancel context.CancelFunc) {
+				pressCtrlC(cli, cancel)
+				cancel()
+			},
+			wantErr: ErrExit,
+		},
+		{name: "connection closed during the ping", pingErr: errClosed, wantErr: errClosed},
+		{
+			name:       "connection closed and session cancelled during the ping",
+			duringPing: cancelSession,
+			pingErr:    errClosed,
+			wantErr:    context.Canceled,
+		},
+		{name: "cancelled during a later sleep", afterPing: cancelSession, next: []Executer{sleep}, wantErr: context.Canceled},
+		{name: "Ctrl+C during a later sleep", afterPing: pressCtrlC, next: []Executer{sleep}, wantErr: ErrExit},
+		{name: "exit after the ping", next: []Executer{exit}, wantErr: ErrExit},
+		{name: "exit after a wait took a message", waits: 1, next: []Executer{exit}, wantErr: ErrExit},
+		{name: "exit after waits took all messages", waits: 3, next: []Executer{exit}, wantErr: ErrExit},
+	}
 
-	wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(pingCtx context.Context) error {
-		onMessageFunc(pingCtx, []byte("held"), false)
-		cancel()
-		<-pingCtx.Done()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			held := []string{"first", "second", "third"}
 
-		return nil
-	})
+			wsConn := NewMockConnectionHandler(t)
 
-	// No expectations: nothing is printed once the run is interrupted.
-	factory := NewMockCommandFactory(t)
+			var onMessageFunc func(context.Context, []byte, bool)
 
-	editor := NewMockEditor(t)
-	editor.EXPECT().SetInput(mock.Anything)
+			wsConn.EXPECT().SetOnMessage(mock.Anything).Run(func(f func(context.Context, []byte, bool)) {
+				onMessageFunc = f
+			})
 
-	cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+			var printed, taken []string
 
-	ping := executerFunc(func(exCtx ExecutionContext) (Executer, error) {
-		return nil, exCtx.Ping()
-	})
+			factory := NewMockCommandFactory(t)
+			for _, msg := range held[tt.waits:] {
+				factory.EXPECT().Create("print Response "+msg).Return(executerFunc(func(ExecutionContext) (Executer, error) {
+					printed = append(printed, msg)
 
-	err := cli.Run(ctx, RunOptions{Commands: []Executer{ping}})
+					return nil, nil
+				}), nil).Once()
+			}
 
-	// The caller treats an error that wraps context.Canceled as a clean exit.
-	require.ErrorIs(t, err, context.Canceled)
-	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+			editor := NewMockEditor(t)
+			editor.EXPECT().SetInput(mock.Anything)
+
+			cli := NewCLI(factory, wsConn, &bytes.Buffer{}, editor, NewMockFormater(t))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			wsConn.EXPECT().Ping(mock.Anything).RunAndReturn(func(pingCtx context.Context) error {
+				for _, msg := range held {
+					onMessageFunc(pingCtx, []byte(msg), false)
+				}
+
+				if tt.duringPing != nil {
+					tt.duringPing(cli, cancel)
+					<-pingCtx.Done()
+				}
+
+				return tt.pingErr
+			})
+
+			cmds := []Executer{executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+				return nil, exCtx.Ping()
+			})}
+
+			for range tt.waits {
+				cmds = append(cmds, executerFunc(func(exCtx ExecutionContext) (Executer, error) {
+					msg, err := exCtx.WaitForResponse(time.Second)
+					taken = append(taken, msg.Data)
+
+					return nil, err
+				}))
+			}
+
+			if tt.afterPing != nil {
+				// Delayed, so that the command in next is already running when the session ends.
+				cmds = append(cmds, executerFunc(func(ExecutionContext) (Executer, error) {
+					timer := time.AfterFunc(20*time.Millisecond, func() { tt.afterPing(cli, cancel) })
+
+					t.Cleanup(func() { timer.Stop() })
+
+					return nil, nil
+				}))
+			}
+
+			err := cli.Run(ctx, RunOptions{Commands: append(cmds, tt.next...)})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, held[tt.waits:], append([]string{}, printed...))
+			assert.Equal(t, held[:tt.waits], append([]string{}, taken...))
+		})
+	}
 }
 
 func TestCLI_Run_CancelledDuringSleep(t *testing.T) {

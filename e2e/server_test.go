@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -29,6 +30,10 @@ type server struct {
 	url       string
 	received  []message
 	mu        sync.Mutex
+	// ignorePings makes the server leave the pings of its clients unanswered.
+	ignorePings atomic.Bool
+	// ponged tells that a client answered a ping of the server, sent by pushDuringPing.
+	ponged atomic.Bool
 }
 
 // startServer starts a WebSocket server on localhost that serves every connection with serve.
@@ -91,7 +96,9 @@ func start(t *testing.T, serve behaviour, listen func(http.Handler) *httptest.Se
 
 		s.recordHandshake(r.Header)
 
-		c, err := websocket.Accept(w, r, nil)
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			OnPingReceived: func(context.Context, []byte) bool { return !s.ignorePings.Load() },
+		})
 		if err != nil {
 			t.Errorf("server failed to accept a WebSocket connection: %v", err)
 
@@ -210,6 +217,30 @@ func push(msgs ...message) behaviour {
 
 		closeWith(websocket.StatusNormalClosure)(ctx, s, c)
 	}
+}
+
+// pushDuringPing returns the behaviour of a server that waits for one message, sends msgs and never answers a ping.
+// It sets s.ponged once the client has taken all of msgs: a client handles what it receives in order, so its
+// answer to a ping sent after msgs tells that it has.
+func pushDuringPing(msgs ...message) behaviour {
+	return afterRequest(func(ctx context.Context, s *server, c *websocket.Conn) {
+		s.ignorePings.Store(true)
+
+		for _, msg := range msgs {
+			if err := c.Write(ctx, msg.kind, []byte(msg.data)); err != nil {
+				return
+			}
+		}
+
+		go func() {
+			if err := c.Ping(ctx); err == nil {
+				s.ponged.Store(true)
+			}
+		}()
+
+		// Reading is what receives the pong.
+		silent(ctx, s, c)
+	})
 }
 
 // closeWith returns the behaviour of a server that closes the connection with code at once.

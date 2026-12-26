@@ -148,6 +148,8 @@ Use Enter to input request and send it, Ctrl+C to exit
 
 **Ctrl + C** also stops a running command, such as `wait`, `sleep` or `ping`, and ends the session. The commands that follow it in a script, a macro or `repeat` do not run. Other keys do not interrupt a command: they take effect after it.
 
+Messages that arrive while `ping` waits for its pong are printed after it. If the session ends first, for whatever reason, wsget prints them before it exits.
+
 
 ## Request/Command Editor Mode Keyboard Shortcuts
 
