@@ -1,0 +1,87 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The codes that turn application mode for the arrow keys on and off.
+const (
+	applicationKeysOn  = "\x1b[?1h"
+	applicationKeysOff = "\x1b[?1l"
+)
+
+// The bytes a terminal sends for the arrow keys in application mode.
+const (
+	keyAppUp   = "\x1bOA"
+	keyAppDown = "\x1bOB"
+	keyAppLeft = "\x1bOD"
+)
+
+// screenTerm is a terminal whose arrow keys wsget knows only in application mode, also without a terminfo entry.
+const screenTerm = "TERM=screen-256color"
+
+func TestArrows_ScreenUsesApplicationMode(t *testing.T) {
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	saveRequests(t, configDir, "older", "newer")
+
+	term := startEditor(t, srv.url, "WSGET_CONFIG_DIR="+configDir, screenTerm)
+	require.Contains(t, term.stdout.String(), applicationKeysOn)
+
+	term.press(t, keyAppUp)
+	term.waitFor(t, "newer")
+	term.press(t, keyAppUp)
+	term.waitFor(t, "older")
+	term.press(t, keyAppDown)
+	term.waitFor(t, "newer")
+	term.press(t, keyAppLeft)
+	term.waitFor(t, "\b")
+	term.press(t, "X")
+	term.waitFor(t, "X")
+	term.pressEnter(t)
+	term.waitForReply(t, "neweXr")
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text("neweXr")}, srv.messages())
+
+	output := term.stdout.String()
+	assert.Greater(t, strings.LastIndex(output, applicationKeysOff), strings.LastIndex(output, applicationKeysOn),
+		"the mode must be off after the session")
+}
+
+func TestArrows_ScreenMovesInFuzzySearch(t *testing.T) {
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	saveRequests(t, configDir, "get orders", "get trades")
+
+	term := startEditor(t, srv.url, "WSGET_CONFIG_DIR="+configDir, screenTerm)
+
+	term.press(t, keyCtrlR)
+	term.waitFor(t, "fuzzy> ")
+	term.press(t, "get")
+	term.waitFor(t, "\x1b[7m> get trades")
+	term.press(t, keyAppDown)
+	term.waitFor(t, "\x1b[7m> get orders")
+	term.press(t, keyEnter)
+	term.waitFor(t, "\r\x1b[K\x1b[Jget orders")
+
+	term.quit(t, keyCtrlC)
+}
+
+func TestArrows_XtermKeepsNormalMode(t *testing.T) {
+	srv := startServer(t, echo)
+
+	term := startEditor(t, srv.url)
+	term.quit(t, keyCtrlC)
+
+	assert.NotContains(t, term.stdout.String(), applicationKeysOn)
+	assert.NotContains(t, term.stdout.String(), applicationKeysOff)
+}
