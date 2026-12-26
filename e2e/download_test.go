@@ -220,6 +220,11 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			reason: `Get "http://` + refused + `/greet.yaml": dial tcp ` + refused + `: `,
 		},
 		{
+			name:   "password in the path",
+			url:    "http://" + refused + "/alice:PASSWORD@example.com/greet.yaml?token=SECRET",
+			reason: `Get "http://` + refused + `/***@example.com/greet.yaml": dial tcp ` + refused + `: `,
+		},
+		{
 			name:   "malformed address",
 			url:    "http://alice:PASSWORD/1@" + refused + "/greet.yaml?token=SECRET",
 			reason: "invalid URL",
