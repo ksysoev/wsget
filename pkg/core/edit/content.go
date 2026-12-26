@@ -24,7 +24,16 @@ type Content struct {
 	// prompt is shown in the first row before the text. It is empty if the text starts in the first column.
 	prompt string
 	text   []rune
-	pos    int
+	// typed is set while symbols are added at the end of the text, to keep pasting a long text fast.
+	typed typedEnd
+	pos   int
+}
+
+// typedEnd is the cell after the text in the given layout. It is unknown if isKnown is false.
+type typedEnd struct {
+	layout  layout
+	at      cell
+	isKnown bool
 }
 
 // NewContent returns a new instance of Content with empty text and position set to 0.
@@ -98,28 +107,38 @@ func (c *Content) moveTo(l layout, pos int) string {
 // redraw replaces the text, which must be the same before the position from, and moves the cursor to pos.
 // It returns the output that updates the screen. It works for any text, also when it is not plain.
 func (c *Content) redraw(l layout, text []rune, from, pos int) string {
-	output := c.moveTo(l, from) + clearBelow
+	// A character without a width is in the cell of the one before it, so that one is written again too.
+	for from > 0 && (isCombining(c.text, from) || isCombining(text, from)) {
+		from--
+	}
+
+	var output string
+
+	if from == 0 {
+		output = moveCursor(l.end(c.text[:c.pos]), cell{}) + clearBelow + c.prompt
+	} else {
+		output = c.moveTo(l, from) + clearBelow
+	}
+
 	c.text = text
 	output += c.render(l, from)
 	c.pos = len(text)
+	c.typed.isKnown = false
 
 	return output + c.moveTo(l, pos)
 }
 
 // wrapAtEnd returns the output that moves the cursor to the next row if the last symbol, just written, filled its row.
-// It looks only at the last line, to keep pasting a long text fast.
 func (c *Content) wrapAtEnd(l layout) string {
 	last := len(c.text) - 1
-	if l.columns == 0 || cellWidth(c.text[last]) == 0 {
-		return ""
+
+	if !c.typed.isKnown || c.typed.layout != l {
+		c.typed = typedEnd{layout: l, at: l.end(c.text[:last]), isKnown: true}
 	}
 
-	startOfLine := c.lineStart(last)
-	if startOfLine > 0 {
-		l.start = 0
-	}
+	c.typed.at = l.advance(c.typed.at, c.text[last])
 
-	if l.end(c.text[startOfLine:]).column != 0 {
+	if l.columns == 0 || cellWidth(c.text[last]) == 0 || c.typed.at.column != 0 {
 		return ""
 	}
 
@@ -325,6 +344,7 @@ func (c *Content) Clear() string {
 
 	c.text = []rune{}
 	c.pos = 0
+	c.typed.isKnown = false
 
 	return output
 }
@@ -393,6 +413,7 @@ func (c *Content) RemovePrevSymbol() string {
 		return c.redraw(l, text, c.pos-1, c.pos-1)
 	}
 
+	c.typed.isKnown = false
 	c.pos--
 	symbol := c.text[c.pos]
 
@@ -447,6 +468,8 @@ func (c *Content) RemoveNextSymbol() string {
 		return c.redraw(l, text, c.pos, c.pos)
 	}
 
+	c.typed.isKnown = false
+
 	symbol := c.text[c.pos]
 
 	startCurrentLine, lines := c.GetLinesAfterPosition(c.pos)
@@ -491,7 +514,8 @@ func (c *Content) InsertSymbol(symbol rune) string {
 
 	l := c.layout()
 
-	if c.pos == len(c.text) {
+	// After a full row the cursor is already in the next one, where a combining character would be lost.
+	if c.pos == len(c.text) && (l.columns == 0 || !isCombining([]rune{symbol}, 0)) {
 		c.text = append(c.text, symbol)
 		c.pos++
 
@@ -507,6 +531,7 @@ func (c *Content) InsertSymbol(symbol rune) string {
 		return c.redraw(l, buffer, c.pos, c.pos+1)
 	}
 
+	c.typed.isKnown = false
 	c.pos++
 	c.text = buffer
 

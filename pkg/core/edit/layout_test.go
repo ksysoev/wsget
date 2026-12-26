@@ -5,13 +5,20 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
+	"github.com/ksysoev/wsget/pkg/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // above is a row that is on the screen before the editor starts. The editor must not change it.
 const above = "top"
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // screen is a terminal that is high enough never to scroll. Like a real one, it keeps the cursor in a row
 // that has just become full until the next character comes.
@@ -66,6 +73,10 @@ func (s *screen) write(output string) {
 func (s *screen) put(r rune) {
 	taken := cellWidth(r)
 	if taken == 0 {
+		if r >= ' ' {
+			s.combine(r)
+		}
+
 		return
 	}
 
@@ -84,6 +95,27 @@ func (s *screen) put(r rune) {
 	s.column += taken
 	if s.column == s.columns {
 		s.column, s.isRowFull = s.columns-1, true
+	}
+}
+
+// combine adds r to the character before the cursor.
+func (s *screen) combine(r rune) {
+	line := s.line()
+
+	column := s.column
+	if !s.isRowFull {
+		column--
+	}
+
+	// The second cell of a wide character is empty.
+	if column > 0 && line[column] == "" {
+		if before, _ := utf8.DecodeRuneInString(line[column-1]); cellWidth(before) > 1 {
+			column--
+		}
+	}
+
+	if column >= 0 {
+		line[column] += string(r)
 	}
 }
 
@@ -169,7 +201,11 @@ func showContent(t *testing.T, columns int, prompt string, text []rune, pos int)
 	}
 
 	for i, r := range text {
-		moveTo(i)
+		// A combining character is written right after the one it modifies. A line break or a tab moves the cursor.
+		if !isCombining(text, i) || (i > 0 && text[i-1] < ' ') {
+			moveTo(i)
+		}
+
 		want.put(r)
 	}
 
@@ -196,6 +232,8 @@ func TestLayout_End(t *testing.T) {
 		{name: "wide characters", text: "你好", l: layout{columns: 5}, want: cell{column: 4}},
 		{name: "wide character in the last column", text: "你好世", l: layout{columns: 5}, want: cell{row: 1, column: 2}},
 		{name: "combining character", text: "abcde\u0301", l: layout{columns: 6}, want: cell{column: 5}},
+		{name: "Korean letters", text: "\u1112\u1161\u11ab", l: layout{columns: 5}, want: cell{column: 2}},
+		{name: "skin tone", text: "👍🏽", l: layout{columns: 5}, want: cell{column: 2}},
 		{name: "tab", text: "a\tb", l: layout{columns: 20}, want: cell{column: 9}},
 		{name: "tab stops in the last column", text: "a\t", l: layout{columns: 5}, want: cell{column: 4}},
 		{name: "wide character in one column", text: "你", l: layout{columns: 1}, want: cell{row: 1}},
@@ -262,6 +300,29 @@ func TestContent_WritesPromptErasedByFuzzySearch(t *testing.T) {
 		s.write(c.ReplaceText("found"))
 		assert.Equal(t, above+"\n:found", s.String(), "text before the search: %q", before)
 	}
+}
+
+func TestContent_DeletesCombiningCharacter(t *testing.T) {
+	c := newWrappedContent(40, "")
+	s := newScreen(t, 40)
+
+	s.write(c.ReplaceText("cafe\u0301 x"))
+	s.write(c.MoveToPosition(5))
+	s.write(c.RemovePrevSymbol())
+	assert.Equal(t, "cafe x", s.String())
+	assert.Equal(t, 4, s.column)
+}
+
+func TestEditor_SlowKeyIsNotAPause(t *testing.T) {
+	output := writerFunc(func(p []byte) (int, error) {
+		time.Sleep(2 * PastingTimingThresholdInMicrosec * time.Microsecond)
+		return len(p), nil
+	})
+	editor := NewEditor(output, NewMockHistoryRepo(t), false)
+
+	_, _, err := editor.handleKey(core.KeyEvent{Rune: 'a'})
+	require.NoError(t, err)
+	assert.True(t, editor.isPasting())
 }
 
 // TestContent_ScreenShowsText does random changes and checks after each that the screen shows the text and the cursor.

@@ -138,6 +138,9 @@ func (ed *Editor) Edit(ctx context.Context, initBuffer string) (res string, err 
 func (ed *Editor) handleKey(e core.KeyEvent) (next bool, res string, err error) {
 	isPasting := ed.isPasting()
 
+	// Redrawing a long text takes time, which must not count as a pause between the keys.
+	defer func() { ed.prevPressedTime = time.Now() }()
+
 	switch e.Key {
 	case core.KeyAltBackspace:
 		_, _ = fmt.Fprint(ed.output, ed.content.DeleteToPrevWord())

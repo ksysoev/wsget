@@ -106,7 +106,17 @@ func cellWidth(r rune) int {
 		return 0
 	}
 
+	// Korean vowels and final consonants join the syllable before them, and skin tones the emoji.
+	if (r >= '\u1160' && r <= '\u11ff') || (r >= '\U0001f3fb' && r <= '\U0001f3ff') {
+		return 0
+	}
+
 	return runeWidth(r)
+}
+
+// isCombining reports whether the text has a character at pos that is shown in the cell of the one before it.
+func isCombining(text []rune, pos int) bool {
+	return pos < len(text) && cellWidth(text[pos]) == 0 && !unicode.IsControl(text[pos])
 }
 
 // moveCursor returns the codes that move the cursor from one cell to another. Both rows must be on the screen.
