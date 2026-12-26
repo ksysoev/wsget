@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"runtime"
 	"time"
 )
 
@@ -16,26 +18,35 @@ const downloadTimeout = 30 * time.Second
 // maxDownloadSize is the largest macro file, in bytes, that a download accepts.
 const maxDownloadSize = 1 << 20
 
+const (
+	// macroFileMode is the mode of a macro file that is created: only its owner can read and write it.
+	macroFileMode = 0o600
+
+	// othersPermMask is the permission bits of the group and of other users.
+	othersPermMask = 0o077
+)
+
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
-// It takes ctx of type context.Context, filepath of type string and url of type string as inputs.
+// It takes ctx of type context.Context, filepath of type string and rawURL of type string as inputs.
 // The download stops when ctx is cancelled or when it takes longer than 30 seconds.
+// The saved file is private to its owner, and it records the URL without credentials, query string and fragment.
 // It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
-func Download(ctx context.Context, filepath, url string) error {
-	return download(ctx, filepath, url, downloadTimeout)
+func Download(ctx context.Context, filepath, rawURL string) error {
+	return download(ctx, filepath, rawURL, downloadTimeout)
 }
 
 // download downloads a macro configuration file from the specified URL and saves it to the given file path.
-// It takes ctx of type context.Context, filepath and url of type string, and timeout of type time.Duration,
+// It takes ctx of type context.Context, filepath and rawURL of type string, and timeout of type time.Duration,
 // the time limit for the whole request, reading the response body included.
 // It reads at most maxDownloadSize bytes of the response body, plus one to detect a larger file.
 // It returns an error if ctx is cancelled, the time limit expires, the download fails, the file is larger than
 // maxDownloadSize, the file cannot be created, the YAML unmarshalling fails, or the macro version is unsupported.
-func download(ctx context.Context, filepath, url string, timeout time.Duration) (err error) {
+func download(ctx context.Context, filepath, rawURL string, timeout time.Duration) (err error) {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, http.NoBody)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("fail to download macro: %w", err)
 	}
@@ -69,13 +80,13 @@ func download(ctx context.Context, filepath, url string, timeout time.Duration) 
 		return fmt.Errorf("fail to download macro: %w", err)
 	}
 
-	cfg.SetSource(url)
+	cfg.SetSource(sourceURL(req.URL))
 
 	if _, err := cfg.CreateRepo(); err != nil {
 		return fmt.Errorf("fail to create commands: %w", err)
 	}
 
-	file, err := os.Create(filepath)
+	file, err := openPrivateFile(filepath)
 	if err != nil {
 		return fmt.Errorf("fail to create file: %w", err)
 	}
@@ -91,6 +102,59 @@ func download(ctx context.Context, filepath, url string, timeout time.Duration) 
 	}
 
 	return nil
+}
+
+// sourceURL returns the address to record as the source of a macro file downloaded from u.
+// It keeps only the scheme, host and path: credentials, the query string and the fragment can hold secrets.
+func sourceURL(u *url.URL) string {
+	source := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+
+	return source.String()
+}
+
+// openPrivateFile opens the file at path for writing, empty and accessible only by its owner.
+// A missing file is created. An existing file loses the permissions of the group and of other users
+// before it is emptied, so new content is never readable by them; the owner's permissions are kept.
+// A symbolic link is followed. Something other than a regular file, such as a device, is opened as it is.
+// Permissions are not changed on Windows, where these bits do not control access.
+// It returns an error if the file cannot be opened, restricted or emptied; an existing file that cannot
+// be restricted keeps its content.
+func openPrivateFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, macroFileMode)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := restrictAndTruncate(file); err != nil {
+		_ = file.Close()
+
+		return nil, err
+	}
+
+	return file, nil
+}
+
+// restrictAndTruncate removes the permissions of the group and of other users from file, then empties it.
+// It does nothing to a file that is not regular.
+// It returns an error if the file's mode cannot be read or changed, or if the file cannot be emptied.
+func restrictAndTruncate(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+
+	perm := info.Mode().Perm()
+	if runtime.GOOS != "windows" && perm&othersPermMask != 0 {
+		if err := file.Chmod(perm &^ othersPermMask); err != nil {
+			return err
+		}
+	}
+
+	return file.Truncate(0)
 }
 
 // newTooLargeError builds the error for a macro file that is larger than maxDownloadSize.
