@@ -137,17 +137,26 @@ func (s *pickerState) setQuery(query string) {
 }
 
 // handleEnter processes the Enter key to select the current item.
-// It returns an empty string if no match is shown.
+// It returns an empty string if no match is shown. If the selected match does not fit in the terminal anymore,
+// it only draws the picker again, so that the user sees which match is selected instead.
 func (fp *FuzzyPicker) handleEnter(state *pickerState) (result string, done bool, err error) {
 	matches := fp.search(state.query)
 	_, rows := fp.size()
 
 	shown, _ := visibleMatches(len(matches), rows)
-	if shown == 0 {
+
+	switch {
+	case state.selectedIdx < shown:
+		return matches[state.selectedIdx].Request, true, nil
+	case state.selectedIdx == 0:
 		return "", true, nil
 	}
 
-	return matches[min(state.selectedIdx, shown-1)].Request, true, nil
+	if err := fp.updateDisplay(state); err != nil {
+		return "", true, err
+	}
+
+	return "", false, nil
 }
 
 // search returns the requests that match query. Spaces around the query are ignored,

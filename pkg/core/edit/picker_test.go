@@ -1193,16 +1193,46 @@ func TestFuzzyPicker_FollowsTerminalHeight(t *testing.T) {
 	}
 }
 
-func TestFuzzyPicker_EnterAfterResizePicksMatchThatFits(t *testing.T) {
-	mockHistory := &MockHistoryRepo{}
-	mockHistory.On("FuzzySearch", "").Return(numberedMatches(15))
+func TestFuzzyPicker_EnterAfterResize(t *testing.T) {
+	tests := []struct {
+		name        string
+		wantRequest string
+		selected    int
+		rows        int
+		wantRedraw  bool
+	}{
+		{name: "selected match fits", selected: 7, rows: 10, wantRequest: "request 7"},
+		{name: "selected match does not fit", selected: 10, rows: 10, wantRedraw: true, wantRequest: "request 7"},
+		{name: "no match fits", selected: 10, rows: 2, wantRedraw: true},
+	}
 
-	picker := NewFuzzyPicker(new(bytes.Buffer), mockHistory)
-	picker.size = func() (columns, rows int) { return 40, 10 }
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", "").Return(numberedMatches(15))
 
-	request, done, err := picker.handlePickerKey(core.KeyEvent{Key: core.KeyEnter}, &pickerState{selectedIdx: 9})
+			output := new(bytes.Buffer)
+			picker := NewFuzzyPicker(output, mockHistory)
+			picker.size = func() (columns, rows int) { return 40, tt.rows }
 
-	assert.NoError(t, err)
-	assert.True(t, done)
-	assert.Equal(t, "request 7", request)
+			enter := core.KeyEvent{Key: core.KeyEnter}
+			state := &pickerState{selectedIdx: tt.selected - 1}
+
+			request, done, err := picker.handlePickerKey(enter, state)
+			require.NoError(t, err)
+
+			// Another match than the highlighted one is picked only after the user has seen it selected.
+			if tt.wantRedraw {
+				assert.False(t, done)
+				assert.Empty(t, request)
+				assert.Contains(t, output.String(), pickerPrompt)
+
+				request, done, err = picker.handlePickerKey(enter, state)
+				require.NoError(t, err)
+			}
+
+			assert.True(t, done)
+			assert.Equal(t, tt.wantRequest, request)
+		})
+	}
 }
