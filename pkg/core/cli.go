@@ -203,6 +203,7 @@ func (c *CLI) takeHeld() (Message, bool) {
 // messages and executes the command each of them maps to, until ctx is cancelled.
 // Messages held while a ping was waiting are printed before any new event is taken,
 // and before Run returns the error of a failed command, so a failed ping loses none.
+// They are dropped when the session is interrupted, by Ctrl+C or by the cancellation of ctx.
 // It returns nil when ctx is cancelled after opts.Commands finished, and an error if a
 // command fails to be created or executed; a command interrupted by the cancellation fails
 // with an error that wraps the context's error.
