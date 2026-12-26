@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -89,7 +88,7 @@ func readTerminfo(term string) ([]byte, error) {
 	var dirs []string
 
 	if home := os.Getenv(homeEnv); home != "" {
-		dirs = append(dirs, filepath.Join(home, ".terminfo"))
+		dirs = append(dirs, home+"/.terminfo")
 	}
 
 	if list := os.Getenv(terminfoDirsEnv); list != "" {
@@ -114,16 +113,17 @@ func readTerminfo(term string) ([]byte, error) {
 }
 
 // readTerminfoFrom returns the entry of term in dir. The entries are in subdirectories named after the first
-// character of the terminal, or after its hexadecimal code, as on macOS.
+// character of the terminal, or after its hexadecimal code, as on macOS. The paths are not cleaned, as in the library:
+// that would change where ".." after a symbolic link leads.
 func readTerminfoFrom(dir, term string) ([]byte, error) {
 	first := term[:1]
 
-	entry, err := os.ReadFile(filepath.Join(dir, first, term)) //nolint:gosec // the user's own environment
+	entry, err := os.ReadFile(dir + "/" + first + "/" + term) //nolint:gosec // the user's own environment
 	if err == nil {
 		return entry, nil
 	}
 
-	return os.ReadFile(filepath.Join(dir, hex.EncodeToString([]byte(first)), term)) //nolint:gosec // the user's own environment
+	return os.ReadFile(dir + "/" + hex.EncodeToString([]byte(first)) + "/" + term) //nolint:gosec // the user's own environment
 }
 
 // terminfo holds the string capabilities of a terminfo entry.
@@ -135,7 +135,7 @@ type terminfo struct {
 }
 
 // parseTerminfo finds the string capabilities in a compiled terminfo entry, whose format is described in term(5).
-// It returns errBadTerminfo if entry has another format or is cut short.
+// It returns errBadTerminfo if entry has another format or ends before the values of the capabilities.
 func parseTerminfo(entry []byte) (terminfo, error) {
 	const (
 		headerSize = 12

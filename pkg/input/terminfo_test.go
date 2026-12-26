@@ -188,6 +188,22 @@ func TestNeedsApplicationKeys_Directories(t *testing.T) {
 	}
 }
 
+func TestNeedsApplicationKeys_DirectoryBehindLink(t *testing.T) {
+	const term = "wsget-test"
+
+	root, links := t.TempDir(), t.TempDir()
+	link := filepath.Join(links, "link")
+
+	writeEntry(t, filepath.Join(root, "terminfo"), "w", term, buildTerminfo(testMagic, applicationUp, testKeypadXmit))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "target"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(root, "target"), link))
+
+	t.Setenv("TERM", term)
+	t.Setenv("TERMINFO", link+"/../terminfo")
+
+	assert.True(t, needsApplicationKeys())
+}
+
 func TestParseTerminfo_CutShort(t *testing.T) {
 	entry := buildTerminfo(testMagic, applicationUp, testKeypadXmit)
 
