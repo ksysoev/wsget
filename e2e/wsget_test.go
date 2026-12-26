@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,6 +18,8 @@ const (
 	// runTimeout is the time a wsget process gets to exit before it is killed.
 	// It is longer than any wait a test asks wsget for, so only a hanging process reaches it.
 	runTimeout = 30 * time.Second
+	// pollInterval is how often process.waitUntil checks for its event.
+	pollInterval = 5 * time.Millisecond
 	// raceReport is the line the race detector writes to stderr for every data race.
 	raceReport = "WARNING: DATA RACE"
 )
@@ -28,24 +31,66 @@ type result struct {
 	exitCode int
 }
 
+// buffer collects the output of a process. It can be read while the process still writes to it.
+type buffer struct {
+	data bytes.Buffer
+	mu   sync.Mutex
+}
+
+// Write appends p to the buffer. It never fails.
+func (b *buffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.data.Write(p)
+}
+
+// String returns what was written so far.
+func (b *buffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.data.String()
+}
+
+// process is a wsget process started by a test.
+type process struct {
+	// ctx ends when the process runs out of its time limit, which also kills it.
+	ctx context.Context
+	cmd *exec.Cmd
+	// done is closed when the process has exited; err is what waiting for it returned.
+	done   chan struct{}
+	err    error
+	stdout buffer
+	stderr buffer
+}
+
 // runWsget runs the wsget binary with args and waits for it to exit.
-// The process has no terminal and gets an empty config directory of its own, so it never touches ~/.wsget.
-// It returns the output and the exit code. A non-zero exit code is not a failure: the caller checks it.
-// The test fails, showing the output, if the process does not exit within runTimeout, is ended by a signal
-// or reports a data race.
+// See startWsget for the environment of the process, and process.wait for the result and for what fails the test.
 func runWsget(t *testing.T, args ...string) result {
 	t.Helper()
 
+	return startWsget(t, args...).wait(t)
+}
+
+// startWsget starts the wsget binary with args and returns without waiting for it to exit.
+// The process has no terminal and gets an empty config directory of its own, so it never touches ~/.wsget.
+// It is killed after runTimeout, or when the test ends.
+func startWsget(t *testing.T, args ...string) *process {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
-	defer cancel()
 
-	var stdout, stderr bytes.Buffer
+	p := &process{
+		ctx:  ctx,
+		cmd:  exec.CommandContext(ctx, wsgetPath, args...),
+		done: make(chan struct{}),
+	}
 
-	cmd := exec.CommandContext(ctx, wsgetPath, args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	p.cmd.Stdout = &p.stdout
+	p.cmd.Stderr = &p.stderr
 
-	cmd.Env = append(os.Environ(),
+	p.cmd.Env = append(os.Environ(),
 		"WSGET_CONFIG_DIR="+t.TempDir(),
 		// Without this, a binary built with the race detector sleeps for a second when it exits.
 		"GORACE=atexit_sleep_ms=0",
@@ -54,21 +99,80 @@ func runWsget(t *testing.T, args ...string) result {
 		"TERM=xterm-256color",
 	)
 
-	err := cmd.Run()
-	res := result{stdout: stdout.String(), stderr: stderr.String(), exitCode: cmd.ProcessState.ExitCode()}
+	if err := p.cmd.Start(); err != nil {
+		cancel()
+		t.Fatalf("failed to start wsget %q: %v", args, err)
+	}
 
-	if ctx.Err() != nil {
-		t.Fatalf("wsget %q did not exit within %s and was killed\n%s", args, runTimeout, res.output())
+	go func() {
+		defer close(p.done)
+
+		p.err = p.cmd.Wait()
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-p.done
+	})
+
+	return p
+}
+
+// args returns the arguments the process was started with.
+func (p *process) args() []string {
+	return p.cmd.Args[1:]
+}
+
+// waitUntil waits until reached returns true. The event names what is waited for in a failure message.
+// The test fails, showing the output, if the process exits or runs out of its time limit first.
+func (p *process) waitUntil(t *testing.T, event string, reached func() bool) {
+	t.Helper()
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for !reached() {
+		select {
+		case <-p.done:
+			res := result{stdout: p.stdout.String(), stderr: p.stderr.String()}
+			t.Fatalf("wsget %q ended (%v) before %s\n%s", p.args(), p.err, event, res.output())
+		case <-ticker.C:
+		}
+	}
+}
+
+// signal sends sig to the process.
+func (p *process) signal(t *testing.T, sig os.Signal) {
+	t.Helper()
+
+	if err := p.cmd.Process.Signal(sig); err != nil {
+		t.Fatalf("failed to send %q to wsget %q: %v", sig, p.args(), err)
+	}
+}
+
+// wait waits for the process to exit.
+// It returns the output and the exit code. A non-zero exit code is not a failure: the caller checks it.
+// The test fails, showing the output, if the process does not exit within runTimeout, is ended by a signal
+// or reports a data race.
+func (p *process) wait(t *testing.T) result {
+	t.Helper()
+
+	<-p.done
+
+	res := result{stdout: p.stdout.String(), stderr: p.stderr.String(), exitCode: p.cmd.ProcessState.ExitCode()}
+
+	if p.ctx.Err() != nil {
+		t.Fatalf("wsget %q did not exit within %s and was killed\n%s", p.args(), runTimeout, res.output())
 	}
 
 	// An ExitError with an exit code is a process that ended on its own; the code is -1 after a signal.
 	var exitErr *exec.ExitError
-	if err != nil && (!errors.As(err, &exitErr) || res.exitCode < 0) {
-		t.Fatalf("failed to run wsget %q: %v\n%s", args, err, res.output())
+	if p.err != nil && (!errors.As(p.err, &exitErr) || res.exitCode < 0) {
+		t.Fatalf("failed to run wsget %q: %v\n%s", p.args(), p.err, res.output())
 	}
 
 	if strings.Contains(res.stderr, raceReport) {
-		t.Fatalf("wsget %q reported a data race\n%s", args, res.output())
+		t.Fatalf("wsget %q reported a data race\n%s", p.args(), res.output())
 	}
 
 	return res

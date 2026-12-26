@@ -46,6 +46,34 @@ func startTLSServer(t *testing.T, serve behaviour) *server {
 	return start(t, serve, httptest.NewTLSServer)
 }
 
+// startHangingServer starts a server that gets the handshake request and never answers it.
+// The server stops when the test ends.
+func startHangingServer(t *testing.T) *server {
+	t.Helper()
+
+	ctx := t.Context()
+	s := &server{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		s.recordHandshake(r.Header)
+
+		select {
+		case <-r.Context().Done():
+		case <-ctx.Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	s.url = webSocketURL(srv)
+
+	return s
+}
+
+// webSocketURL returns the ws or wss URL of an HTTP server.
+func webSocketURL(srv *httptest.Server) string {
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
 // start serves every WebSocket connection with serve, on the HTTP server that listen creates.
 func start(t *testing.T, serve behaviour, listen func(http.Handler) *httptest.Server) *server {
 	t.Helper()
@@ -80,7 +108,7 @@ func start(t *testing.T, serve behaviour, listen func(http.Handler) *httptest.Se
 		handlers.Wait()
 	})
 
-	s.url = "ws" + strings.TrimPrefix(srv.URL, "http")
+	s.url = webSocketURL(srv)
 
 	return s
 }
@@ -162,15 +190,48 @@ func greet(greeting string) behaviour {
 	}
 }
 
+// silent is the behaviour of a server that reads every message and never sends one.
+func silent(ctx context.Context, s *server, c *websocket.Conn) {
+	for {
+		if _, err := s.read(ctx, c); err != nil {
+			return
+		}
+	}
+}
+
 // push returns the behaviour of a server that sends msgs and closes the connection normally.
 func push(msgs ...message) behaviour {
-	return func(ctx context.Context, _ *server, c *websocket.Conn) {
+	return func(ctx context.Context, s *server, c *websocket.Conn) {
 		for _, msg := range msgs {
 			if err := c.Write(ctx, msg.kind, []byte(msg.data)); err != nil {
 				return
 			}
 		}
 
-		_ = c.Close(websocket.StatusNormalClosure, "")
+		closeWith(websocket.StatusNormalClosure)(ctx, s, c)
+	}
+}
+
+// closeWith returns the behaviour of a server that closes the connection with code at once.
+// With websocket.StatusNoStatusRcvd the close frame carries no status.
+func closeWith(code websocket.StatusCode) behaviour {
+	return func(_ context.Context, _ *server, c *websocket.Conn) {
+		_ = c.Close(code, "")
+	}
+}
+
+// drop is the behaviour of a server that ends the connection without a close frame.
+func drop(_ context.Context, _ *server, c *websocket.Conn) {
+	_ = c.CloseNow()
+}
+
+// afterRequest returns the behaviour of a server that waits for one message and then behaves like next.
+func afterRequest(next behaviour) behaviour {
+	return func(ctx context.Context, s *server, c *websocket.Conn) {
+		if _, err := s.read(ctx, c); err != nil {
+			return
+		}
+
+		next(ctx, s, c)
 	}
 }
