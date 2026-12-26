@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
@@ -37,23 +39,96 @@ func TestKeyboard_Close(t *testing.T) {
 	})
 }
 
+func TestKeyboard_Run_NotOpen(t *testing.T) {
+	kb := NewKeyboard(&mockKeyHandler{})
+
+	assert.ErrorIs(t, kb.Run(t.Context()), errNotOpen)
+}
+
 func TestKeyboard_Run_ContextCancelled(t *testing.T) {
-	handler := &mockKeyHandler{}
-	kb := NewKeyboard(handler)
+	kb := NewKeyboard(&mockKeyHandler{})
+	kb.events = make(chan keyboard.KeyEvent)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	// Run should return nil when context is cancelled before keyboard.Open
-	// Note: This test may fail in some environments where keyboard.Open succeeds
-	// In that case, the test validates that context cancellation works
-	err := kb.Run(ctx)
+	assert.NoError(t, kb.Run(ctx))
+}
 
-	// The function should either return nil (context cancelled) or an error from keyboard.Open
-	// Both are acceptable outcomes
-	if err != nil {
-		t.Logf("keyboard.Open returned error (expected in headless environment): %v", err)
+func TestKeyboard_Run_ReadingFails(t *testing.T) {
+	errRead := errors.New("read failed")
+	events := make(chan keyboard.KeyEvent, 1)
+
+	events <- keyboard.KeyEvent{Err: errRead}
+
+	kb := NewKeyboard(&mockKeyHandler{})
+	kb.events = events
+
+	assert.ErrorIs(t, kb.Run(t.Context()), errRead)
+}
+
+func TestKeyboard_Run_JoinsPartsOfKey(t *testing.T) {
+	const tick = time.Millisecond
+
+	tests := []struct {
+		name string
+		want []core.KeyEvent
+		gap  time.Duration
+	}{
+		{name: "the rest arrives in time", gap: sequenceGap - tick, want: []core.KeyEvent{{Key: core.KeyArrowDown}}},
+		{name: "the rest is late", gap: sequenceGap + tick, want: []core.KeyEvent{{Key: core.KeyEsc, Rune: 'O'}, {Rune: 'B'}}},
 	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				events := make(chan keyboard.KeyEvent, KeyboardBufferSize)
+				handler := &mockKeyHandler{}
+				kb := NewKeyboard(handler)
+				kb.events = events
+
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error)
+
+				go func() { done <- kb.Run(ctx) }()
+
+				events <- keyboard.KeyEvent{Key: keyboard.KeyEsc, Rune: 'O'}
+
+				time.Sleep(tt.gap)
+
+				events <- keyboard.KeyEvent{Rune: 'B'}
+
+				synctest.Wait()
+				cancel()
+
+				assert.NoError(t, <-done)
+				assert.Equal(t, tt.want, handler.events)
+			})
+		})
+	}
+}
+
+func TestKeyboard_Run_PassesLoneEsc(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan keyboard.KeyEvent, KeyboardBufferSize)
+		handler := &mockKeyHandler{}
+		kb := NewKeyboard(handler)
+		kb.events = events
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+
+		go func() { done <- kb.Run(ctx) }()
+
+		events <- keyboard.KeyEvent{Key: keyboard.KeyEsc}
+
+		time.Sleep(sequenceGap)
+		synctest.Wait()
+		cancel()
+
+		assert.NoError(t, <-done)
+		assert.Equal(t, []core.KeyEvent{{Key: core.KeyEsc}}, handler.events)
+	})
 }
 
 func TestOpenKeyboard(t *testing.T) {
