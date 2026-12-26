@@ -81,7 +81,7 @@ func createConnectRunner(args *flags) func(cmd *cobra.Command, args []string) er
 // runConnectCmd establishes a WebSocket connection and starts a CLI client session.
 // It takes ctx of type context.Context, args of type *flags, and unnamedArgs of type []string.
 // It returns an error if the arguments are invalid or the session cannot be set up, and nil if the session
-// ends the way it was asked to: ctx is cancelled, an exit command completes, or the server closes the
+// ends the way it was asked to: ctx is cancelled, Ctrl+C is pressed while connecting, an exit command completes, or the server closes the
 // connection normally with no command queued by -r, -w or -i left unfinished.
 // A session that ends with an error writes one "Error: ..." line to stderr and returns that error as a
 // reportedError, so the caller exits with a non-zero code without printing it again.
@@ -178,13 +178,17 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		defer func() { _ = outputFile.Close() }()
 	}
 
-	// sessionCtx is cancelled only by the caller; ctx below is also cancelled when a goroutine of the session fails.
+	// sessionCtx is cancelled only by the caller or by Ctrl+C before the session runs; ctx below is also cancelled
+	// when a goroutine of the session fails.
 	sessionCtx := ctx
+
+	// The client takes no keys until it runs, so until then the gate keeps them and handles Ctrl+C.
+	keys := input.NewGate(client, cancel)
 
 	eg, ctx := errgroup.WithContext(ctx)
 
 	if inputEnabled {
-		keyboard := input.NewKeyboard(client)
+		keyboard := input.NewKeyboard(keys)
 		defer keyboard.Close()
 
 		eg.Go(func() error {
@@ -236,6 +240,13 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 			}
 		}
 
+		// Run releases the gate even if it fails: a client that has stopped drops the keys.
+		eg.Go(func() error {
+			keys.Open()
+
+			return nil
+		})
+
 		if cliErr = client.Run(ctx, *opts); cliErr != nil {
 			return fmt.Errorf("CLI run failed: %w", cliErr)
 		}
@@ -269,7 +280,7 @@ type sessionEnd struct {
 	cliErr error
 	// outputErr is the error of emptying the output file; the CLI run does not start after it.
 	outputErr error
-	// userCancelled tells that the caller cancelled the session, for example on a signal.
+	// userCancelled tells that the session was cancelled on a signal or by Ctrl+C before it ran.
 	userCancelled bool
 	// queued tells that commands were queued by -r, -w or -i.
 	queued bool
@@ -277,7 +288,7 @@ type sessionEnd struct {
 
 // sessionError picks the error that explains why a session ended.
 // It takes end of type sessionEnd, what is known about the finished session.
-// It returns nil if an exit command completed or the caller cancelled the session: both are the end that was
+// It returns nil if an exit command completed or the user cancelled the session: both are the end that was
 // asked for, whatever the connection did at the same time.
 // If the output file could not be emptied, it returns that error even if the server closed the connection normally:
 // the file still holds the capture of an earlier run.
