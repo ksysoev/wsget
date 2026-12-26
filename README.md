@@ -48,6 +48,8 @@ By default, wsget will print the data received from the WebSocket server only to
 wsget wss://ws.postman-echo.com/raw  -o output.txt
 ```
 
+An existing file is overwritten once the connection is established. If wsget fails to connect, the file keeps its content.
+
 ## CI / Headless Usage
 
 wsget automatically detects when it is running without a terminal (e.g. GitHub Actions, Docker, scripts) and disables interactive keyboard input. No extra flags are needed — the following patterns work out of the box in headless environments:

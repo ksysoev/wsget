@@ -33,6 +33,8 @@ const (
 	// A directory that already exists keeps its mode.
 	configDirMode    = 0o700
 	defaultConfigDir = ".wsget"
+	// outputFileMode is the mode, before umask, of an output file that is created. It is the mode os.Create uses.
+	outputFileMode = 0o666
 )
 
 // errUnfinished is the error of a session whose server closed the connection normally while commands queued
@@ -167,9 +169,13 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	inputEnabled := !args.noInput && isatty.IsTerminal(os.Stdin.Fd())
 	uiInteractive := inputEnabled && isatty.IsTerminal(os.Stdout.Fd())
 
-	opts, err := initRunOptions(args, inputEnabled, uiInteractive)
+	opts, outputFile, err := initRunOptions(args, inputEnabled, uiInteractive)
 	if err != nil {
 		return fmt.Errorf("failed to initialize run options: %w", err)
+	}
+
+	if outputFile != nil {
+		defer func() { _ = outputFile.Close() }()
 	}
 
 	// sessionCtx is cancelled only by the caller; ctx below is also cancelled when a goroutine of the session fails.
@@ -209,11 +215,25 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 	eg.Go(func() error {
 		select {
 		case <-ctx.Done():
+		case <-wsConn.Ready():
+		}
+
+		// A connection that ended at once leaves both channels closed. It was established, so it still counts as a run.
+		select {
+		case <-wsConn.Ready():
+		default:
 			// The run never started, so none of the queued commands ran.
 			cliErr = core.ErrCommandsUnfinished
 
 			return nil
-		case <-wsConn.Ready():
+		}
+
+		if outputFile != nil {
+			if err := truncateOutputFile(outputFile); err != nil {
+				cliErr = core.ErrCommandsUnfinished
+
+				return err
+			}
 		}
 
 		if cliErr = client.Run(ctx, *opts); cliErr != nil {
@@ -361,22 +381,50 @@ func validateArgs(wsURL string, args *flags) error {
 // It takes args of type *flags, which contains the command-line arguments, inputEnabled,
 // which tells whether keyboard input is read, and interactive, which tells whether the
 // terminal UI (cursor, welcome line) is shown.
-// It returns a pointer to cli.RunOptions and an error.
+// It returns a pointer to core.RunOptions, the opened output file and an error.
+// The output file is nil if none was requested. It keeps its previous content: the caller empties it with
+// truncateOutputFile once the connection is established, and closes it.
 // It returns an error if it fails to open the specified output file.
-func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.RunOptions, err error) {
+func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.RunOptions, outputFile *os.File, err error) {
 	opts = &core.RunOptions{
 		Interactive: interactive,
 	}
 
 	if args.outputFile != "" {
-		if opts.OutputFile, err = os.Create(args.outputFile); err != nil {
-			return nil, fmt.Errorf("fail to open output file: %w", err)
+		// The same flags and mode as os.Create, without os.O_TRUNC.
+		outputFile, err = os.OpenFile(args.outputFile, os.O_RDWR|os.O_CREATE, outputFileMode)
+		if err != nil {
+			return nil, nil, fmt.Errorf("fail to open output file: %w", err)
 		}
+
+		opts.OutputFile = outputFile
 	}
 
 	opts.Commands = createCommands(args, inputEnabled)
 
-	return opts, nil
+	return opts, outputFile, nil
+}
+
+// truncateOutputFile removes the content an earlier run left in the output file.
+// It takes f of type *os.File, the output file opened by initRunOptions.
+// Only a regular file has content to remove; a terminal, a pipe or a device such as /dev/null is left as it is,
+// because truncating it fails.
+// It returns an error if the file cannot be inspected or truncated.
+func truncateOutputFile(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("fail to inspect output file: %w", err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+
+	if err := f.Truncate(0); err != nil {
+		return fmt.Errorf("fail to truncate output file: %w", err)
+	}
+
+	return nil
 }
 
 // createCommands generates a slice of core.Executer based on the provided flags.
