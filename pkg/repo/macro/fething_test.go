@@ -404,6 +404,8 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 		return httpServ.URL
 	}
 
+	loop := redirectTo("/loop.yaml?token=SECRET")
+
 	tests := []struct {
 		name     string
 		url      string
@@ -431,8 +433,8 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 		},
 		{
 			name:     "too many redirects",
-			url:      redirectTo("/loop.yaml?token=SECRET"),
-			expected: `fail to download macro: Get "/loop.yaml": stopped after 10 redirects`,
+			url:      loop + "/m.yaml?token=SECRET",
+			expected: `fail to download macro: Get "` + loop + `/loop.yaml": stopped after 10 redirects`,
 		},
 		{name: "invalid host", url: "http://SECRET@[::1/m.yaml?token=SECRET", expected: invalidURL},
 		{name: "unescaped slash in the password", url: "http://user:SECRET/SECRET@127.0.0.1:1/m.yaml", expected: invalidURL},
@@ -452,6 +454,41 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			assert.NotContains(t, strings.ToUpper(err.Error()), "SECRET")
 			assert.NoFileExists(t, path)
 		})
+	}
+}
+
+func TestDownload_KeepsEncodedUserNameOutOfErrors(t *testing.T) {
+	const expected = `fail to download macro: Get "http://127.0.0.1:1/a%2Fb/m.yaml": dial tcp 127.0.0.1:1: `
+
+	for _, encoded := range []string{"%20", "%2F", "%3F", "%23", "%25", "%40"} {
+		// Nothing listens on this address, so it refuses connections.
+		refused := "http://SECRET" + encoded + "SECRET:SECRET@127.0.0.1:1/a%2Fb/m.yaml?token=SECRET#SECRET"
+
+		httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", refused)
+			w.WriteHeader(http.StatusFound)
+		}))
+		t.Cleanup(httpServ.Close)
+
+		tests := []struct {
+			name string
+			url  string
+		}{
+			{name: "refused connection", url: refused},
+			{name: "redirect to an address that refuses connections", url: httpServ.URL},
+		}
+
+		for _, tt := range tests {
+			t.Run(encoded+" "+tt.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "macro.yaml")
+
+				err := Download(context.Background(), path, tt.url)
+
+				require.ErrorContains(t, err, expected)
+				assert.NotContains(t, strings.ToUpper(err.Error()), "SECRET")
+				assert.NoFileExists(t, path)
+			})
+		}
 	}
 }
 

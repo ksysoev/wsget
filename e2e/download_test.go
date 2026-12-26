@@ -160,6 +160,16 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			reason: `Get "http://` + refused + `/greet.yaml": dial tcp ` + refused + `: `,
 		},
 		{
+			name:   "refused connection with an encoded slash in the user name",
+			url:    "http://alice%2Falice:PASSWORD@" + refused + "/greet.yaml?token=SECRET",
+			reason: `Get "http://` + refused + `/greet.yaml": dial tcp ` + refused + `: `,
+		},
+		{
+			name:   "refused connection with an encoded space in the user name",
+			url:    "http://alice%20alice:PASSWORD@" + refused + "/greet.yaml?token=SECRET",
+			reason: `Get "http://` + refused + `/greet.yaml": dial tcp ` + refused + `: `,
+		},
+		{
 			name:   "malformed address",
 			url:    "http://alice:PASSWORD/1@" + refused + "/greet.yaml?token=SECRET",
 			reason: "invalid URL",
