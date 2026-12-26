@@ -20,7 +20,7 @@ type config struct {
 // It takes src of type io.Reader which contains the YAML configuration data.
 // It returns a pointer to a config instance and an error if the decoding or validation of the configuration fails.
 func newConfig(src io.Reader) (*config, error) {
-	var cfg *config
+	var cfg config
 
 	decoder := yaml.NewDecoder(src)
 	if err := decoder.Decode(&cfg); err != nil {
@@ -31,7 +31,7 @@ func newConfig(src io.Reader) (*config, error) {
 		return nil, err
 	}
 
-	return cfg, nil
+	return &cfg, nil
 }
 
 // SetSource sets the Source field of the config struct to the provided string value.

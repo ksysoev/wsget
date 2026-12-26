@@ -91,6 +91,18 @@ func TestMacro_ForOtherDomainIsUnknown(t *testing.T) {
 	}
 }
 
+func TestMacro_NullFileFailsSession(t *testing.T) {
+	srv := startServer(t, silent)
+	configDir := t.TempDir()
+
+	writeMacro(t, configDir, "null.yaml", "null\n")
+
+	res := runWsgetIn(t, configDir, srv.url, "-i", writeScript(t, "exit"))
+
+	assertFailure(t, res, "null.yaml: unsupported macro version: ")
+	assert.Empty(t, srv.messages())
+}
+
 func TestConfigDir_ChosenForSession(t *testing.T) {
 	envDir, flagDir := t.TempDir(), t.TempDir()
 
