@@ -2,6 +2,8 @@ package input
 
 import (
 	"context"
+	"errors"
+	"os"
 	"testing"
 
 	"github.com/ksysoev/wsget/pkg/core"
@@ -50,5 +52,49 @@ func TestKeyboard_Run_ContextCancelled(t *testing.T) {
 	// Both are acceptable outcomes
 	if err != nil {
 		t.Logf("keyboard.Open returned error (expected in headless environment): %v", err)
+	}
+}
+
+func TestOpenKeyboard(t *testing.T) {
+	const dir = "/terminfo/of/another/terminal"
+
+	errFirst := errors.New("first")
+	errSecond := errors.New("second")
+
+	tests := []struct {
+		wantErr  error
+		name     string
+		terminfo string
+		results  []error
+		wantSeen []string
+	}{
+		{name: "opens at once", terminfo: dir, results: []error{nil}, wantSeen: []string{dir}},
+		{name: "opens without TERMINFO", terminfo: dir, results: []error{errFirst, nil}, wantSeen: []string{dir, ""}},
+		{
+			name:     "fails without TERMINFO too",
+			terminfo: dir,
+			results:  []error{errFirst, errSecond},
+			wantSeen: []string{dir, ""},
+			wantErr:  errSecond,
+		},
+		{name: "TERMINFO is not set", results: []error{errFirst}, wantSeen: []string{""}, wantErr: errFirst},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TERMINFO", tt.terminfo)
+
+			var seen []string
+
+			err := openKeyboard(func() error {
+				seen = append(seen, os.Getenv("TERMINFO"))
+
+				return tt.results[len(seen)-1]
+			})
+
+			assert.Equal(t, tt.wantErr, err)
+			assert.Equal(t, tt.wantSeen, seen)
+			assert.Equal(t, tt.terminfo, os.Getenv("TERMINFO"))
+		})
 	}
 }

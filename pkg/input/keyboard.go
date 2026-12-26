@@ -2,6 +2,8 @@ package input
 
 import (
 	"context"
+	"fmt"
+	"os"
 
 	"github.com/eiannone/keyboard"
 	"github.com/ksysoev/wsget/pkg/core"
@@ -9,6 +11,7 @@ import (
 
 const (
 	KeyboardBufferSize = 10
+	terminfoEnv        = "TERMINFO"
 )
 
 type KeyHandler interface {
@@ -26,7 +29,7 @@ func NewKeyboard(handler KeyHandler) *Keyboard {
 }
 
 func (k *Keyboard) Run(ctx context.Context) error {
-	if err := keyboard.Open(); err != nil {
+	if err := openKeyboard(keyboard.Open); err != nil {
 		return err
 	}
 
@@ -52,4 +55,33 @@ func (k *Keyboard) Run(ctx context.Context) error {
 
 func (k *Keyboard) Close() {
 	keyboard.Close()
+}
+
+// openKeyboard calls open, which must read the description of the terminal the way keyboard.Open does.
+// That function searches only the directory in TERMINFO if it is set, but the directory may lack the current terminal:
+// Ghostty, for example, sets it to a directory with only its own entries, and tmux inside it changes TERM.
+// So if open fails, it is called once more without TERMINFO, which makes it search the other standard directories.
+// TERMINFO has its original value again when openKeyboard returns. The error is that of the last call.
+func openKeyboard(open func() error) (err error) {
+	err = open()
+	if err == nil {
+		return nil
+	}
+
+	dir := os.Getenv(terminfoEnv)
+	if dir == "" {
+		return err
+	}
+
+	if unsetErr := os.Unsetenv(terminfoEnv); unsetErr != nil {
+		return err
+	}
+
+	defer func() {
+		if setErr := os.Setenv(terminfoEnv, dir); setErr != nil && err == nil {
+			err = fmt.Errorf("failed to restore %s: %w", terminfoEnv, setErr)
+		}
+	}()
+
+	return open()
 }
