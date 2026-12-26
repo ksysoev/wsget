@@ -12,12 +12,16 @@ const (
 	wrapRow  = " " + ReturnCarriage
 	tab      = '\t'
 	tabWidth = 8
+	// joiner makes one character of the emoji before and after it.
+	joiner = '\u200d'
 )
 
 // cell is a place on the screen, relative to the row where the text starts.
 type cell struct {
 	row    int
 	column int
+	// isJoined is true after a joiner: a wide character that follows takes no columns.
+	isJoined bool
 }
 
 // layout tells where a terminal shows the characters of a text.
@@ -40,9 +44,14 @@ func (l layout) end(text []rune) cell {
 
 // advance returns the cell after r, if r is written at the given cell.
 func (l layout) advance(at cell, r rune) cell {
+	isJoined := at.isJoined
+	at.isJoined = r == joiner
+
 	switch r {
 	case NewLine:
 		return cell{row: at.row + 1}
+	case '\r':
+		return cell{row: at.row}
 	case tab:
 		at.column += tabWidth - at.column%tabWidth
 
@@ -55,6 +64,9 @@ func (l layout) advance(at cell, r rune) cell {
 	}
 
 	taken := cellWidth(r)
+	if isJoined && taken > 1 {
+		return at
+	}
 
 	// A wide character does not fit in the last column.
 	if l.columns > 0 && at.column > 0 && at.column+taken > l.columns {
@@ -116,12 +128,24 @@ func cellWidth(r rune) int {
 
 // isCombining reports whether the text has a character at pos that is shown in the cell of the one before it.
 func isCombining(text []rune, pos int) bool {
-	return pos < len(text) && cellWidth(text[pos]) == 0 && !unicode.IsControl(text[pos])
+	if pos >= len(text) || unicode.IsControl(text[pos]) {
+		return false
+	}
+
+	taken := cellWidth(text[pos])
+
+	return taken == 0 || (taken > 1 && pos > 0 && text[pos-1] == joiner)
+}
+
+// movesCursor reports whether r only moves the cursor. After a full row, a terminal does not go on
+// in the next one before it.
+func movesCursor(r rune) bool {
+	return r == NewLine || r == tab || r == '\r'
 }
 
 // moveCursor returns the codes that move the cursor from one cell to another. Both rows must be on the screen.
 func moveCursor(from, to cell) string {
-	if from == to {
+	if from.row == to.row && from.column == to.column {
 		return ""
 	}
 

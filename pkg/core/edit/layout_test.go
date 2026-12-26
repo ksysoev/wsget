@@ -29,6 +29,7 @@ type screen struct {
 	row       int
 	column    int
 	isRowFull bool
+	isJoined  bool
 }
 
 func newScreen(t *testing.T, columns int) *screen {
@@ -50,6 +51,11 @@ func (s *screen) write(output string) {
 
 	runes := []rune(output)
 	for i := 0; i < len(runes); i++ {
+		// Only the emoji that are written together are joined.
+		if runes[i] < ' ' {
+			s.isJoined = false
+		}
+
 		switch r := runes[i]; r {
 		case '\x1b':
 			i += s.escape(string(runes[i:])) - 1
@@ -72,13 +78,17 @@ func (s *screen) write(output string) {
 
 func (s *screen) put(r rune) {
 	taken := cellWidth(r)
-	if taken == 0 {
+	if taken == 0 || (taken == 2 && s.isJoined) {
+		s.isJoined = r == joiner
+
 		if r >= ' ' {
 			s.combine(r)
 		}
 
 		return
 	}
+
+	s.isJoined = false
 
 	if s.isRowFull || s.column+taken > s.columns {
 		s.row++
@@ -197,7 +207,7 @@ func showContent(t *testing.T, columns int, prompt string, text []rune, pos int)
 
 	moveTo := func(pos int) {
 		at := l.end(text[:pos])
-		want.row, want.column, want.isRowFull = at.row+1, at.column, false
+		want.row, want.column, want.isRowFull, want.isJoined = at.row+1, at.column, false, false
 	}
 
 	for i, r := range text {
@@ -234,6 +244,8 @@ func TestLayout_End(t *testing.T) {
 		{name: "combining character", text: "abcde\u0301", l: layout{columns: 6}, want: cell{column: 5}},
 		{name: "Korean letters", text: "\u1112\u1161\u11ab", l: layout{columns: 5}, want: cell{column: 2}},
 		{name: "skin tone", text: "👍🏽", l: layout{columns: 5}, want: cell{column: 2}},
+		{name: "joined emoji", text: "👨\u200d👩\u200d👧a", l: layout{columns: 5}, want: cell{column: 3}},
+		{name: "carriage return", text: "abc\r\nd", l: layout{columns: 5}, want: cell{row: 1, column: 1}},
 		{name: "tab", text: "a\tb", l: layout{columns: 20}, want: cell{column: 9}},
 		{name: "tab stops in the last column", text: "a\t", l: layout{columns: 5}, want: cell{column: 4}},
 		{name: "wide character in one column", text: "你", l: layout{columns: 1}, want: cell{row: 1}},
@@ -262,6 +274,8 @@ func TestContent_ClearsWrappedText(t *testing.T) {
 		{name: "full row and a line break", text: strings.Repeat("a", 40) + "\nb", pos: 42},
 		{name: "wide characters", text: "a" + strings.Repeat("你", 45), pos: 46},
 		{name: "combining characters", text: strings.Repeat("e\u0301", 35), pos: 70},
+		{name: "joined emoji", text: strings.Repeat("👨\u200d👩\u200d👧", 7), pos: 35},
+		{name: "full row and CRLF", text: strings.Repeat("a", 40) + "\r\nb", pos: 43},
 		{name: "one row with a prompt", prompt: ":", text: strings.Repeat("a", 38), pos: 38},
 		{name: "full row with a prompt", prompt: ":", text: strings.Repeat("a", 39), pos: 39},
 		{name: "two rows with a prompt", prompt: ":", text: strings.Repeat("a", 50), pos: 50},
@@ -332,6 +346,7 @@ func TestContent_ScreenShowsText(t *testing.T) {
 	symbols := map[string][]rune{
 		"latin": []rune("ab c."),
 		"lines": []rune("abcdefg \n"),
+		"emoji": []rune("a👨\u200d\u200d👧\n"),
 		"mixed": []rune("ab你好 é\u0301\t\n"),
 	}
 

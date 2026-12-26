@@ -72,8 +72,7 @@ func (c *Content) render(l layout, from int) string {
 	isRowFull := false
 
 	for _, r := range c.text[from:] {
-		// These do not make the terminal go on in the next row.
-		if isRowFull && (r == NewLine || r == tab) {
+		if isRowFull && movesCursor(r) {
 			output.WriteString(wrapRow)
 		}
 
@@ -81,7 +80,7 @@ func (c *Content) render(l layout, from int) string {
 
 		at = l.advance(at, r)
 
-		if r == NewLine || r == tab {
+		if movesCursor(r) {
 			isRowFull = false
 		} else if cellWidth(r) > 0 {
 			isRowFull = at.column == 0
@@ -128,21 +127,35 @@ func (c *Content) redraw(l layout, text []rune, from, pos int) string {
 	return output + c.moveTo(l, pos)
 }
 
-// wrapAtEnd returns the output that moves the cursor to the next row if the last symbol, just written, filled its row.
-func (c *Content) wrapAtEnd(l layout) string {
-	last := len(c.text) - 1
-
+// appendSymbol adds a symbol at the end of the text, where the cursor is, and returns the output for that.
+func (c *Content) appendSymbol(l layout, symbol rune) string {
 	if !c.typed.isKnown || c.typed.layout != l {
-		c.typed = typedEnd{layout: l, at: l.end(c.text[:last]), isKnown: true}
+		c.typed = typedEnd{layout: l, at: l.end(c.text), isKnown: true}
 	}
 
-	c.typed.at = l.advance(c.typed.at, c.text[last])
+	before := c.typed.at
+	c.typed.at = l.advance(before, symbol)
+	c.text = append(c.text, symbol)
+	c.pos++
 
-	if l.columns == 0 || cellWidth(c.text[last]) == 0 || c.typed.at.column != 0 {
-		return ""
+	if l.columns == 0 {
+		return string(symbol)
 	}
 
-	return wrapRow
+	last := c.pos - 1
+
+	switch {
+	case !isCombining(c.text, last):
+		if cellWidth(symbol) > 0 && c.typed.at.column == 0 {
+			return string(symbol) + wrapRow
+		}
+	case before.column == 0 || cellWidth(symbol) > 0:
+		// The cursor may already be in the row after the character that the symbol belongs to,
+		// and a terminal joins only the emoji that are written together.
+		return c.redraw(l, c.text, last, c.pos)
+	}
+
+	return string(symbol)
 }
 
 // lineStart returns the position where the line that contains the given position starts.
@@ -150,12 +163,12 @@ func (c *Content) lineStart(pos int) int {
 	return lastIndexOf(c.text, pos-1, NewLine) + 1
 }
 
-// without returns a copy of the text without the symbol at the given position.
-func (c *Content) without(pos int) []rune {
+// without returns a copy of the text without the symbols from the position from up to the position to.
+func (c *Content) without(from, to int) []rune {
 	text := make([]rune, 0, len(c.text))
-	text = append(text, c.text[:pos]...)
+	text = append(text, c.text[:from]...)
 
-	return append(text, c.text[pos+1:]...)
+	return append(text, c.text[to:]...)
 }
 
 // String returns the string representation of the Content.
@@ -180,6 +193,11 @@ func (c *Content) MovePositionLeft() string {
 		return c.moveTo(l, c.pos-1)
 	}
 
+	return c.stepLeft()
+}
+
+// stepLeft is MovePositionLeft for a plain text and a position that is not at its beginning.
+func (c *Content) stepLeft() string {
 	c.pos--
 	if c.text[c.pos] != NewLine {
 		return Backspace
@@ -292,6 +310,10 @@ func (c *Content) DeleteToPrevWord() string {
 		pos--
 	}
 
+	if l := c.layout(); !l.isPlain(c.text) {
+		return c.redraw(l, c.without(pos, c.pos), pos, pos)
+	}
+
 	buf := bytes.NewBufferString("")
 	for i := c.pos - 1; pos <= i; i-- {
 		_, _ = fmt.Fprint(buf, c.RemovePrevSymbol())
@@ -316,6 +338,10 @@ func (c *Content) DeleteToNextWord() string {
 	// move to the beginning of the next word
 	for pos < len(c.text) && !isWord(c.text[pos]) {
 		pos++
+	}
+
+	if l := c.layout(); !l.isPlain(c.text) {
+		return c.redraw(l, c.without(c.pos, pos), c.pos, c.pos)
 	}
 
 	buf := bytes.NewBufferString("")
@@ -408,7 +434,7 @@ func (c *Content) RemovePrevSymbol() string {
 	}
 
 	// Without a line break, two plain lines may become one that is not.
-	l, text := c.layout(), c.without(c.pos-1)
+	l, text := c.layout(), c.without(c.pos-1, c.pos)
 	if !l.isPlain(c.text) || !l.isPlain(text) {
 		return c.redraw(l, text, c.pos-1, c.pos-1)
 	}
@@ -463,7 +489,7 @@ func (c *Content) RemoveNextSymbol() string {
 	}
 
 	// Without a line break, two plain lines may become one that is not.
-	l, text := c.layout(), c.without(c.pos)
+	l, text := c.layout(), c.without(c.pos, c.pos+1)
 	if !l.isPlain(c.text) || !l.isPlain(text) {
 		return c.redraw(l, text, c.pos, c.pos)
 	}
@@ -514,12 +540,8 @@ func (c *Content) InsertSymbol(symbol rune) string {
 
 	l := c.layout()
 
-	// After a full row the cursor is already in the next one, where a combining character would be lost.
-	if c.pos == len(c.text) && (l.columns == 0 || !isCombining([]rune{symbol}, 0)) {
-		c.text = append(c.text, symbol)
-		c.pos++
-
-		return string(symbol) + c.wrapAtEnd(l)
+	if c.pos == len(c.text) {
+		return c.appendSymbol(l, symbol)
 	}
 
 	buffer := make([]rune, c.pos, len(c.text)+1)
@@ -666,17 +688,14 @@ func (c *Content) MoveToPosition(pos int) string {
 		return c.moveTo(l, pos)
 	}
 
-	output := ""
+	var output strings.Builder
 
-	if pos < c.pos {
-		for c.pos > pos {
-			output += c.MovePositionLeft()
-		}
-	} else if pos > c.pos {
-		for c.pos < pos {
-			output += c.MovePositionRight()
-		}
+	for c.pos > pos {
+		output.WriteString(c.stepLeft())
 	}
 
-	return output
+	output.WriteString(string(c.text[c.pos:pos]))
+	c.pos = pos
+
+	return output.String()
 }
