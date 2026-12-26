@@ -21,6 +21,10 @@ const downloadTimeout = 30 * time.Second
 // maxDownloadSize is the largest macro file, in bytes, that a download accepts.
 const maxDownloadSize = 1 << 20
 
+// maxRedirects is the number of requests after which a download that is redirected again stops.
+// It is the HTTP client's own limit, which does not apply once the client has a custom redirect check.
+const maxRedirects = 10
+
 const (
 	// macroFileMode is the mode of a macro file that is created: only its owner can read and write it.
 	macroFileMode = 0o600
@@ -47,6 +51,7 @@ var errInvalidRedirect = errors.New("server redirected to an invalid URL")
 // and the returned error wraps ErrNotPrivate.
 // It returns an error if the download fails, the file is larger than 1 MiB, the file cannot be created, the YAML unmarshalling fails, the macro version is unsupported,
 // or another macro file in the same directory already defines one of the macros for the same domain. Nothing is saved then.
+// A server that the download is redirected to does not learn the URL that redirected to it.
 // Its errors show a URL only without credentials, query string and fragment, because these can hold secrets.
 // A cancelled ctx gives an error that wraps context.Canceled, and an expired time limit one that wraps context.DeadlineExceeded.
 func Download(ctx context.Context, path, rawURL string) error {
@@ -70,7 +75,9 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 		return fmt.Errorf("fail to download macro: %w", errInvalidURL)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{CheckRedirect: checkRedirect}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return newFetchError(ctx, reqCtx, timeout, err)
 	}
@@ -116,6 +123,20 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 	}
 
 	return saveConfig(file, cfg)
+}
+
+// checkRedirect prepares req, the request that follows a redirect. It takes via, the requests made so far.
+// It removes the Referer header, in which the HTTP client puts the previous URL with its query string:
+// that can hold secrets, and the redirect can lead to another host.
+// It returns an error if maxRedirects requests were already made.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+
+	req.Header.Del("Referer")
+
+	return nil
 }
 
 // checkDuplicates checks that the macros of repo can be saved to path next to the other macro files of its directory.
