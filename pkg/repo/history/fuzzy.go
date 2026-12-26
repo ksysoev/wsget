@@ -20,7 +20,8 @@ type FuzzyMatch struct {
 // - Matches at word boundaries (higher score)
 // - Earlier matches in the string (higher score)
 // - Case-insensitive matching
-// Results are deduplicated, keeping only the highest-scoring instance of each unique request.
+// Equally good matches are listed from the newest to the oldest.
+// Each unique request is listed once, at the place of its newest use.
 func (h *History) FuzzySearch(query string) []FuzzyMatch {
 	if query == "" {
 		// Return all requests in reverse order (most recent first), deduplicated
@@ -46,8 +47,18 @@ func (h *History) FuzzySearch(query string) []FuzzyMatch {
 	queryRunes := []rune(queryLower)
 
 	matches := make([]FuzzyMatch, 0)
+	seen := make(map[string]bool)
 
-	for _, req := range h.requests {
+	// Collect the matches from the newest to the oldest. The score depends only on the text of the request,
+	// so the older uses of a request that was already seen can be skipped.
+	for i := len(h.requests) - 1; i >= 0; i-- {
+		req := h.requests[i]
+		if seen[req] {
+			continue
+		}
+
+		seen[req] = true
+
 		if match, score, positions := fuzzyMatch(req, queryRunes); match {
 			matches = append(matches, FuzzyMatch{
 				Request:   req,
@@ -57,27 +68,12 @@ func (h *History) FuzzySearch(query string) []FuzzyMatch {
 		}
 	}
 
-	// Sort by score (descending), then by position in history (most recent first)
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].Score != matches[j].Score {
-			return matches[i].Score > matches[j].Score
-		}
-		// If scores are equal, prefer more recent entries
-		return i > j
+	// The sort is stable, so matches with equal scores stay in the order they were collected: newest first.
+	sort.SliceStable(matches, func(i, j int) bool {
+		return matches[i].Score > matches[j].Score
 	})
 
-	// Deduplicate matches, keeping the highest-scoring instance
-	deduplicated := make([]FuzzyMatch, 0, len(matches))
-	seen := make(map[string]bool)
-
-	for _, match := range matches {
-		if !seen[match.Request] {
-			seen[match.Request] = true
-			deduplicated = append(deduplicated, match)
-		}
-	}
-
-	return deduplicated
+	return matches
 }
 
 // fuzzyMatch checks if the query matches the text and calculates a score.

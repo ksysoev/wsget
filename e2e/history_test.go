@@ -174,7 +174,7 @@ func TestHistory_FuzzySearchFitsInTerminalHeight(t *testing.T) {
 
 	saveRequests(t, configDir, saved...)
 
-	// The newest request is the best match.
+	// The newest request comes first, also among the matches of a query that fits all of them equally well.
 	slices.Reverse(saved)
 
 	// list is what the search shows under the query: the prompt and the query take two of the ten rows.
@@ -192,8 +192,7 @@ func TestHistory_FuzzySearchFitsInTerminalHeight(t *testing.T) {
 	term.press(t, keyCtrlR)
 	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> "+list+"fuzzy> ")
 	term.press(t, "r")
-	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> r\r\n")
-	term.waitFor(t, "... and 8 more\x1b[0m\x1b[8A\rfuzzy> r\x1b7")
+	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> r"+list+"fuzzy> r\x1b7")
 	term.press(t, keyBackspace)
 	term.waitFor(t, "\r\x1b[K\x1b[Jfuzzy> "+list+"fuzzy> \x1b7")
 	term.waitFor(t, "\x1b8")
