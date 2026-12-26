@@ -106,7 +106,7 @@ func TestConnection_Connect_LimitsRedirects(t *testing.T) {
 	conn.SetOnMessage(func(context.Context, []byte, bool) {})
 
 	err = conn.Connect(context.Background())
-	require.ErrorContains(t, err, `Get "`+s.URL+`/loop": stopped after 10 redirects`)
+	require.ErrorContains(t, err, `Get "ws`+strings.TrimPrefix(s.URL, "http")+`/loop": stopped after 10 redirects`)
 	assert.NotContains(t, err.Error(), "SECRET")
 	assert.EqualValues(t, maxRedirects, requests.Load())
 }

@@ -60,37 +60,37 @@ func TestConnection_Connect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 		{
 			name:     "refused connection",
 			url:      "ws://SECRET:SECRET@" + refused + "/feed?token=SECRET#SECRET",
-			expected: `Get "http://` + refused + `/feed": dial tcp ` + refused,
+			expected: `Get "ws://` + refused + `/feed": dial tcp ` + refused,
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
 			name:     "encoded space in the user name",
 			url:      "ws://SECRET%20SECRET:SECRET@" + refused + "/feed",
-			expected: `Get "http://` + refused + `/feed": dial tcp ` + refused,
+			expected: `Get "ws://` + refused + `/feed": dial tcp ` + refused,
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
 			name:     "encoded slash in the user name",
 			url:      "ws://SECRET%2FSECRET:SECRET@" + refused + "/feed",
-			expected: `Get "http://` + refused + `/feed": dial tcp ` + refused,
+			expected: `Get "ws://` + refused + `/feed": dial tcp ` + refused,
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
 			name:     "redirect to an address that refuses connections",
 			url:      redirectTo("wss://SECRET@" + refused + "/other?signature=SECRET"),
-			expected: `Get "https://` + refused + `/other": dial tcp ` + refused,
+			expected: `Get "wss://` + refused + `/other": dial tcp ` + refused,
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
 			name:     "password in the path",
 			url:      "ws://" + refused + "/en:SECRET@example.com/feed",
-			expected: `Get "http://` + refused + `/***@example.com/feed": dial tcp ` + refused,
+			expected: `Get "ws://` + refused + `/***@example.com/feed": dial tcp ` + refused,
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
 			name:     "redirect to an address with a password in the path",
 			url:      redirectTo("ws://" + refused + "/en:SECRET@example.com/feed"),
-			expected: `Get "http://` + refused + `/***@example.com/feed": dial tcp ` + refused,
+			expected: `Get "ws://` + refused + `/***@example.com/feed": dial tcp ` + refused,
 			cause:    syscall.ECONNREFUSED,
 		},
 		{
@@ -118,6 +118,52 @@ func TestConnection_Connect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			require.ErrorContains(t, err, tt.expected)
 			assert.NotContains(t, strings.ToUpper(err.Error()), "SECRET")
 			assert.ErrorIs(t, err, tt.cause)
+		})
+	}
+}
+
+func TestConnection_Connect_ShowsTypedSchemeInErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		url      string
+		redirect string
+		expected string
+	}{
+		{name: "ws", url: "ws://example.com/feed", expected: "ws://example.com/feed"},
+		{name: "wss", url: "wss://example.com/feed", expected: "wss://example.com/feed"},
+		{name: "http", url: "http://example.com/feed", expected: "http://example.com/feed"},
+		{name: "https", url: "https://example.com/feed", expected: "https://example.com/feed"},
+		{name: "upper case", url: "WSS://example.com/feed", expected: "wss://example.com/feed"},
+		{name: "ws to https", url: "ws://example.com/", redirect: "https://example.org/b", expected: "wss://example.org/b"},
+		{name: "wss to http", url: "wss://example.com/", redirect: "http://example.org/b", expected: "ws://example.org/b"},
+		{name: "wss to a relative address", url: "wss://example.com/", redirect: "/b", expected: "wss://example.com/b"},
+		{name: "http to wss", url: "http://example.com/", redirect: "wss://example.org/b", expected: "https://example.org/b"},
+		{name: "https to ws", url: "https://example.com/", redirect: "ws://example.org/b", expected: "http://example.org/b"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn, err := New(tt.url, nil)
+			require.NoError(t, err)
+
+			redirect := tt.redirect
+
+			// The addresses do not exist: this answers in place of their servers.
+			conn.opts.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if redirect == "" {
+					return nil, syscall.ECONNREFUSED
+				}
+
+				header := http.Header{"Location": {redirect}}
+				redirect = ""
+
+				return &http.Response{StatusCode: http.StatusFound, Header: header, Body: http.NoBody, Request: req}, nil
+			})
+			conn.SetOnMessage(func(context.Context, []byte, bool) {})
+
+			err = conn.Connect(context.Background())
+			require.ErrorIs(t, err, syscall.ECONNREFUSED)
+			assert.ErrorContains(t, err, `Get "`+tt.expected+`": `+syscall.ECONNREFUSED.Error())
 		})
 	}
 }
