@@ -170,7 +170,11 @@ func (p *parser) nextSequence(buf []byte, final bool) (event *KeyEvent, size int
 			return nil, 0
 		}
 
-		return nil, size
+		if event = characterKey(buf[:size]); event == nil {
+			event = specialKey(buf[:size])
+		}
+
+		return event, size
 	case strings.IndexByte(stringStarts, second) >= 0:
 		size, partial = terminalReply(buf)
 		if partial && !final {
@@ -211,7 +215,8 @@ func (p *parser) lookup(buf []byte) (key Key, size int, partial bool) {
 }
 
 // nextAfterTwoEsc is next for bytes that start with Esc twice. Some terminals send a special key together with Alt
-// like that, such as "ESC ESC [ A" for Alt+Up, and wsget has no use for these keys. Otherwise it is Esc pressed twice.
+// like that, such as "ESC ESC [ A" for Alt+Up, and wsget has no use for these keys. Otherwise it is Esc pressed twice,
+// or before a key in an extended form, which has Alt in its modifiers.
 func nextAfterTwoEsc(buf []byte, final bool) (event *KeyEvent, size int) {
 	if len(buf) == 2 {
 		if final {
@@ -228,6 +233,10 @@ func nextAfterTwoEsc(buf []byte, final bool) (event *KeyEvent, size int) {
 	size, partial := unknownSequence(buf[1:])
 	if partial && !final {
 		return nil, 0
+	}
+
+	if characterKey(buf[1:1+size]) != nil {
+		return &KeyEvent{Key: KeyEsc}, 1
 	}
 
 	return nil, 1 + size
