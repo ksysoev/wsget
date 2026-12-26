@@ -103,6 +103,27 @@ func TestHistory_FuzzySearchKeepsSpaces(t *testing.T) {
 	assert.Equal(t, []message{text("get balance")}, srv.messages())
 }
 
+func TestHistory_FuzzySearchShowsNoMatches(t *testing.T) {
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	saveRequests(t, configDir, "get balance")
+
+	term := startEditorIn(t, configDir, srv.url)
+
+	term.press(t, keyCtrlR)
+	term.waitFor(t, "fuzzy> ")
+	term.press(t, "zzz")
+	term.waitFor(t, "fuzzy> zzz\r\n")
+
+	// The line stays until Enter closes the picker: in between, the cursor only goes back to the end of the query.
+	term.press(t, keyEnter)
+	term.waitFor(t, "No matches\x1b[0m\r\n\x1b[2A\rfuzzy> zzz\r\x1b[K\x1b[J")
+
+	term.quit(t, keyCtrlC)
+	assert.Empty(t, srv.messages())
+}
+
 func TestHistory_TabCompletesWord(t *testing.T) {
 	srv := startServer(t, echo)
 	configDir := t.TempDir()

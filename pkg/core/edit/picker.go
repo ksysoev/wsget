@@ -271,6 +271,11 @@ func (fp *FuzzyPicker) renderMatches(query string, matches []history.FuzzyMatch)
 // highlightSelection updates the display to show the selected item.
 // The cursor must be at the end of the query, and it is there again afterwards.
 func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.FuzzyMatch) error {
+	// Without matches, the first line under the query tells so and must stay.
+	if len(matches) == 0 {
+		return nil
+	}
+
 	// Save the cursor position and move to first match line
 	output := "\0337\r\033[1B\033[K"
 
