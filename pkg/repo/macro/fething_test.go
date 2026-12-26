@@ -360,8 +360,6 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 		return httpServ.URL
 	}
 
-	brokenRedirect := redirectTo("http://127.0.0.1:1/%zz?token=SECRET")
-
 	tests := []struct {
 		name     string
 		url      string
@@ -379,8 +377,18 @@ func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 		},
 		{
 			name:     "redirect to an invalid address",
-			url:      brokenRedirect + "/m.yaml?token=SECRET",
-			expected: `fail to download macro: Get "` + brokenRedirect + `/m.yaml": server redirected to an invalid URL`,
+			url:      redirectTo("http://127.0.0.1:1/%zz?token=SECRET"),
+			expected: "fail to download macro: server redirected to an invalid URL",
+		},
+		{
+			name:     "redirect to an address without a scheme",
+			url:      redirectTo("SECRET:x@127.0.0.1:1/m.yaml"),
+			expected: "fail to download macro: server redirected to an invalid URL",
+		},
+		{
+			name:     "too many redirects",
+			url:      redirectTo("/loop.yaml?token=SECRET"),
+			expected: `fail to download macro: Get "/loop.yaml": stopped after 10 redirects`,
 		},
 		{name: "invalid host", url: "http://SECRET@[::1/m.yaml?token=SECRET", expected: invalidURL},
 		{name: "unescaped slash in the password", url: "http://user:SECRET/SECRET@127.0.0.1:1/m.yaml", expected: invalidURL},

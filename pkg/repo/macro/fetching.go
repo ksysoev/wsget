@@ -35,7 +35,7 @@ var ErrNotPrivate = errors.New("macro file is saved, but its permissions cannot 
 // errInvalidURL is returned instead of the parser's error, which quotes the URL and with it any secrets in it.
 var errInvalidURL = errors.New("invalid URL: it must look like https://example.com/macro.yaml, with special characters percent-encoded")
 
-// errInvalidRedirect replaces the HTTP client's error for a redirect address it cannot parse, which quotes that address.
+// errInvalidRedirect replaces the HTTP client's error for a redirect to an address it cannot use, which quotes that address.
 var errInvalidRedirect = errors.New("server redirected to an invalid URL")
 
 // Download downloads a macro configuration file from the specified URL and saves it to the given file path.
@@ -276,23 +276,25 @@ func newFetchError(ctx, reqCtx context.Context, timeout time.Duration, err error
 // redactURLError removes the secrets of the URL from err, a failure of the HTTP client.
 // The client masks only the password in the URL of its errors. That URL is the one that failed,
 // which after a redirect is not the one the user gave.
-// It returns err unchanged if it is not a *url.Error, and otherwise a copy that keeps the cause.
+// It returns err unchanged if it is not a *url.Error, errInvalidRedirect if the server redirected to an address
+// that cannot be used, and otherwise a copy of err that keeps the cause.
 func redactURLError(err error) error {
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if !ok {
 		return err
 	}
 
-	redacted := &url.Error{Op: urlErr.Op, Err: urlErr.Err}
-
-	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
-		redacted.URL = sourceURL(u)
-	}
-
 	// The client has no error type for this failure, so only its text tells it apart.
 	if strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
-		redacted.Err = errInvalidRedirect
+		return errInvalidRedirect
 	}
 
-	return redacted
+	// The user's own URL is already checked, so an unusable one comes from a redirect.
+	// A relative one is fine: the client reports the address like that after too many redirects.
+	u, parseErr := url.Parse(urlErr.URL)
+	if parseErr != nil || (u.IsAbs() && !isHTTPURL(u)) {
+		return errInvalidRedirect
+	}
+
+	return &url.Error{Op: urlErr.Op, URL: sourceURL(u), Err: urlErr.Err}
 }
