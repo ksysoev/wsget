@@ -30,11 +30,14 @@ type screen struct {
 	// height is the number of rows, or 0 if the screen never scrolls.
 	height int
 	// top is the first row on the screen. The ones before it were scrolled off.
-	top       int
-	row       int
-	column    int
-	isRowFull bool
-	isJoined  bool
+	top    int
+	row    int
+	column int
+	// savedRow and savedColumn are the position of the cursor that the program saved.
+	savedRow    int
+	savedColumn int
+	isRowFull   bool
+	isJoined    bool
 }
 
 func newScreen(t *testing.T, columns int) *screen {
@@ -157,6 +160,15 @@ func (s *screen) escape(output string) int {
 	case strings.HasPrefix(output, LineClear):
 		clear(s.line())
 		return len(LineClear)
+	case strings.HasPrefix(output, "\x1b[K"):
+		clear(s.line()[s.column:])
+		return len("\x1b[K")
+	case strings.HasPrefix(output, "\x1b7"):
+		s.savedRow, s.savedColumn = s.row, s.column
+		return len("\x1b7")
+	case strings.HasPrefix(output, "\x1b8"):
+		s.row, s.column, s.isRowFull = s.savedRow, s.savedColumn, false
+		return len("\x1b8")
 	}
 
 	_, err := fmt.Sscanf(output, "\x1b[%d%c", &count, &code)
@@ -174,6 +186,8 @@ func (s *screen) escape(output string) int {
 
 		s.rows = append(s.rows[:s.row], s.rows[s.row+count:]...)
 		s.column = 0
+	case 'm':
+		// Colors are not kept.
 	case 'C':
 		s.column = min(s.column+count, s.columns-1)
 	default:

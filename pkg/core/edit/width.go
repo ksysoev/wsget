@@ -9,14 +9,6 @@ import (
 
 const ellipsis = "..."
 
-// terminalWidth returns the number of columns of the terminal that w writes to.
-// It returns 0 if w is not a terminal or its width is unknown.
-func terminalWidth(w io.Writer) int {
-	columns, _ := terminalSize(w)
-
-	return columns
-}
-
 // terminalSize returns the number of columns and rows of the terminal that w writes to.
 // It returns zeros if w is not a terminal or its size is unknown.
 func terminalSize(w io.Writer) (columns, rows int) {

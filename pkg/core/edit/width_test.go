@@ -2,6 +2,7 @@ package edit
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,14 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTerminalWidth_NotATerminal(t *testing.T) {
+func TestTerminalSize_NotATerminal(t *testing.T) {
 	file, err := os.Create(filepath.Join(t.TempDir(), "output"))
 	require.NoError(t, err)
 
 	defer func() { _ = file.Close() }()
 
-	assert.Zero(t, terminalWidth(file))
-	assert.Zero(t, terminalWidth(new(bytes.Buffer)))
+	for _, w := range []io.Writer{file, new(bytes.Buffer)} {
+		columns, rows := terminalSize(w)
+		assert.Zero(t, columns)
+		assert.Zero(t, rows)
+	}
 }
 
 func TestCut(t *testing.T) {

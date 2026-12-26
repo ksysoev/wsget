@@ -190,7 +190,7 @@ If the text takes more rows than the terminal has, the editor shows only the par
 | --- | --- |
 | **Up Arrow** | Cycle to the previous request in history. |
 | **Down Arrow** | Cycle to the next request in history. |
-| **Ctrl + R** | Open interactive fuzzy search to find and select from history. |
+| **Ctrl + R** | Open interactive fuzzy search to find and select from history. It shows up to 10 matches, or fewer in a short terminal. Type more letters to reach the others. |
 | **Tab** | Autocomplete current word from history. |
 
 ### Miscellaneous Shortcuts

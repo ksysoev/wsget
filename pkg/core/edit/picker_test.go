@@ -13,6 +13,7 @@ import (
 	"github.com/ksysoev/wsget/pkg/repo/history"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewFuzzyPicker(t *testing.T) {
@@ -572,7 +573,7 @@ func TestFuzzyPicker_Pick_ClearsScreen(t *testing.T) {
 			}
 
 			// The cursor is in the query line, which is above the matches, so clearing from there leaves nothing.
-			list := "\r\033[K\033[J" + "fuzzy> \n" + "\033[7m> hi\033[0m\n" + "\033[2A\rfuzzy> "
+			list := "\r\033[K\033[J" + "fuzzy> \n" + "\033[7m> hi\033[0m" + "\033[1A\rfuzzy> "
 			assert.Equal(t, list+"\r\033[K\033[J", output.String())
 		})
 	}
@@ -830,7 +831,7 @@ func TestFuzzyPicker_NoMatchesLineStays(t *testing.T) {
 			assert.NoError(t, err)
 			assert.False(t, done)
 			// After the line is printed, the cursor only goes back to the end of the query.
-			want := "\033[90mNo matches\033[0m\n\033[2A\r" + pickerPrompt + tt.wantQuery
+			want := "\033[90mNo matches\033[0m\033[1A\r" + pickerPrompt + tt.wantQuery
 			assert.True(t, strings.HasSuffix(output.String(), want), "output: %q", output)
 		})
 	}
@@ -916,7 +917,7 @@ func TestFuzzyPicker_LinesFitInTerminalRow(t *testing.T) {
 			mockHistory.On("FuzzySearch", mock.Anything).Return(tt.matches)
 
 			picker := NewFuzzyPicker(output, mockHistory)
-			picker.width = func() int { return tt.width }
+			picker.size = func() (columns, rows int) { return tt.width, 0 }
 
 			_, done, err := picker.handlePickerKey(tt.key, &pickerState{query: tt.query})
 
@@ -957,7 +958,7 @@ func TestFuzzyPicker_FollowsTerminalWidth(t *testing.T) {
 
 	columns := 40
 	picker := NewFuzzyPicker(output, mockHistory)
-	picker.width = func() int { return columns }
+	picker.size = func() (int, int) { return columns, 0 }
 	state := &pickerState{query: "a long query"}
 
 	_, _, err := picker.handlePickerKey(core.KeyEvent{Rune: '1'}, state)
@@ -970,4 +971,268 @@ func TestFuzzyPicker_FollowsTerminalWidth(t *testing.T) {
 	_, _, err = picker.handlePickerKey(core.KeyEvent{Rune: '2'}, state)
 	assert.NoError(t, err)
 	assert.True(t, strings.HasSuffix(output.String(), "\rfuzzy> ...query12"), "output: %q", output)
+}
+
+// numberedMatches returns matches for the requests "request 1", "request 2" and so on.
+func numberedMatches(count int) []history.FuzzyMatch {
+	matches := make([]history.FuzzyMatch, count)
+	for i := range matches {
+		matches[i] = history.FuzzyMatch{Request: fmt.Sprintf("request %d", i+1), Score: count - i}
+	}
+
+	return matches
+}
+
+// pickerRows returns the rows of a picker that shows the first of the numberedMatches, with one of them selected,
+// and then the note, if it is not empty.
+func pickerRows(query string, shown, selected int, note string) string {
+	rows := strings.TrimRight(pickerPrompt+query, " ")
+
+	for i := 1; i <= shown; i++ {
+		marker := "  "
+		if i == selected {
+			marker = "> "
+		}
+
+		rows += fmt.Sprintf("\n%srequest %d", marker, i)
+	}
+
+	if note != "" {
+		rows += "\n" + note
+	}
+
+	return rows
+}
+
+func TestVisibleMatches(t *testing.T) {
+	tests := []struct {
+		name      string
+		total     int
+		rows      int
+		wantShown int
+		wantCount bool
+	}{
+		{name: "unknown height", total: 15, rows: 0, wantShown: 10, wantCount: true},
+		{name: "unknown height, ten matches", total: 10, rows: 0, wantShown: 10},
+		{name: "tall terminal", total: 15, rows: 24, wantShown: 10, wantCount: true},
+		{name: "everything just fits", total: 15, rows: 13, wantShown: 10, wantCount: true},
+		{name: "one row too few", total: 15, rows: 12, wantShown: 9, wantCount: true},
+		{name: "ten matches just fit", total: 10, rows: 12, wantShown: 10},
+		{name: "ten matches, one row too few", total: 10, rows: 11, wantShown: 8, wantCount: true},
+		{name: "ten rows", total: 15, rows: 10, wantShown: 7, wantCount: true},
+		{name: "few matches in ten rows", total: 3, rows: 10, wantShown: 3},
+		{name: "one match and the count", total: 15, rows: 4, wantShown: 1, wantCount: true},
+		{name: "no room for the count", total: 15, rows: 3, wantShown: 1},
+		{name: "no room for matches", total: 15, rows: 2},
+		{name: "one row", total: 15, rows: 1},
+		{name: "no matches", total: 0, rows: 10},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			shown, isCounted := visibleMatches(tt.total, tt.rows)
+
+			assert.Equal(t, tt.wantShown, shown)
+			assert.Equal(t, tt.wantCount, isCounted)
+		})
+	}
+}
+
+func TestFuzzyPicker_FitsInTerminalHeight(t *testing.T) {
+	tests := []struct {
+		name        string
+		wantNote    string
+		wantRequest string
+		height      int
+		matches     int
+		wantShown   int
+	}{
+		{name: "tall terminal", height: 24, matches: 15, wantShown: 10, wantNote: "... and 5 more", wantRequest: "request 10"},
+		{name: "everything just fits", height: 13, matches: 15, wantShown: 10, wantNote: "... and 5 more", wantRequest: "request 10"},
+		{name: "ten rows", height: 10, matches: 15, wantShown: 7, wantNote: "... and 8 more", wantRequest: "request 7"},
+		{name: "ten rows, ten matches", height: 10, matches: 10, wantShown: 7, wantNote: "... and 3 more", wantRequest: "request 7"},
+		{name: "four rows", height: 4, matches: 15, wantShown: 1, wantNote: "... and 14 more", wantRequest: "request 1"},
+		{name: "no room for the count", height: 3, matches: 15, wantShown: 1, wantRequest: "request 1"},
+		{name: "no room for matches", height: 2, matches: 15},
+		{name: "no matches", height: 3, wantNote: "No matches"},
+		{name: "no room for the note", height: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", mock.Anything).Return(numberedMatches(tt.matches))
+
+			terminal := newScreen(t, 40)
+			terminal.height = tt.height
+
+			// The picker opens in the last row of a full terminal, under the prompt of the editor.
+			above := strings.Repeat("old\n", tt.height) + "->\n"
+			terminal.write(above)
+
+			picker := NewFuzzyPicker(writerFunc(func(p []byte) (int, error) {
+				terminal.write(string(p))
+				return len(p), nil
+			}), mockHistory)
+			picker.size = func() (columns, rows int) { return 40, tt.height }
+
+			// All rows are compared, so a copy left in the scrollback is found too.
+			assertShows := func(query string, selected int) {
+				t.Helper()
+				assert.Equal(t, above+pickerRows(query, tt.wantShown, selected, tt.wantNote), terminal.String())
+				assert.LessOrEqual(t, terminal.top, tt.height, "the prompt is not on the screen")
+			}
+
+			require.NoError(t, picker.render(""))
+			assertShows("", 1)
+
+			state := &pickerState{}
+			press := func(e core.KeyEvent) {
+				t.Helper()
+
+				_, done, err := picker.handlePickerKey(e, state)
+				require.NoError(t, err)
+				require.False(t, done)
+			}
+
+			press(core.KeyEvent{Rune: 'r'})
+			assertShows("r", 1)
+			press(core.KeyEvent{Rune: 'e'})
+			assertShows("re", 1)
+			press(core.KeyEvent{Key: core.KeyBackspace})
+			assertShows("r", 1)
+
+			for range maxDisplayLines + 1 {
+				press(core.KeyEvent{Key: core.KeyArrowDown})
+			}
+
+			assertShows("r", tt.wantShown)
+
+			request, done, err := picker.handlePickerKey(core.KeyEvent{Key: core.KeyEnter}, state)
+			assert.NoError(t, err)
+			assert.True(t, done)
+			assert.Equal(t, tt.wantRequest, request)
+		})
+	}
+}
+
+func TestFuzzyPicker_FollowsTerminalHeight(t *testing.T) {
+	tests := []struct {
+		name         string
+		wantNote     string
+		wantQuery    string
+		key          core.KeyEvent
+		selected     int
+		height       int
+		wantShown    int
+		wantSelected int
+	}{
+		{
+			name: "shorter, down", key: core.KeyEvent{Key: core.KeyArrowDown}, selected: 10, height: 10,
+			wantShown: 7, wantSelected: 7, wantNote: "... and 8 more",
+		},
+		{
+			name: "shorter, up", key: core.KeyEvent{Key: core.KeyArrowUp}, selected: 10, height: 10,
+			wantShown: 7, wantSelected: 7, wantNote: "... and 8 more",
+		},
+		{
+			name: "shorter, up at the first match", key: core.KeyEvent{Key: core.KeyArrowUp}, selected: 1, height: 10,
+			wantShown: 7, wantSelected: 1, wantNote: "... and 8 more",
+		},
+		{
+			name: "shorter, key without an effect", key: core.KeyEvent{Key: core.KeyTab}, selected: 10, height: 10,
+			wantShown: 7, wantSelected: 7, wantNote: "... and 8 more",
+		},
+		{
+			name: "shorter, backspace without a query", key: core.KeyEvent{Key: core.KeyBackspace}, selected: 5, height: 10,
+			wantShown: 7, wantSelected: 5, wantNote: "... and 8 more",
+		},
+		{
+			name: "shorter, letter", key: core.KeyEvent{Rune: 'r'}, selected: 10, height: 10,
+			wantShown: 7, wantSelected: 1, wantNote: "... and 8 more", wantQuery: "r",
+		},
+		{name: "only the query fits", key: core.KeyEvent{Key: core.KeyArrowDown}, selected: 10, height: 2},
+		{
+			name: "taller, down", key: core.KeyEvent{Key: core.KeyArrowDown}, selected: 7, height: 30,
+			wantShown: 10, wantSelected: 8, wantNote: "... and 5 more",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", mock.Anything).Return(numberedMatches(15))
+
+			terminal := newScreen(t, 40)
+			terminal.height = 13
+
+			if tt.height > terminal.height {
+				terminal.height = 10
+			}
+
+			terminal.write("->\n")
+
+			picker := NewFuzzyPicker(writerFunc(func(p []byte) (int, error) {
+				terminal.write(string(p))
+				return len(p), nil
+			}), mockHistory)
+			picker.size = func() (columns, rows int) { return 40, terminal.height }
+
+			state := &pickerState{selectedIdx: tt.selected - 1}
+			require.NoError(t, picker.updateDisplay(state))
+
+			// The terminal is resized while the picker is open.
+			terminal.height = tt.height
+
+			_, done, err := picker.handlePickerKey(tt.key, state)
+			require.NoError(t, err)
+			require.False(t, done)
+			assert.Equal(t, "->\n"+pickerRows(tt.wantQuery, tt.wantShown, tt.wantSelected, tt.wantNote), terminal.String())
+			assert.Zero(t, terminal.top, "the prompt is not on the screen")
+		})
+	}
+}
+
+func TestFuzzyPicker_EnterAfterResize(t *testing.T) {
+	tests := []struct {
+		name        string
+		wantRequest string
+		selected    int
+		rows        int
+		wantRedraw  bool
+	}{
+		{name: "selected match fits", selected: 7, rows: 10, wantRequest: "request 7"},
+		{name: "selected match does not fit", selected: 10, rows: 10, wantRedraw: true, wantRequest: "request 7"},
+		{name: "no match fits", selected: 10, rows: 2, wantRedraw: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockHistory := &MockHistoryRepo{}
+			mockHistory.On("FuzzySearch", "").Return(numberedMatches(15))
+
+			output := new(bytes.Buffer)
+			picker := NewFuzzyPicker(output, mockHistory)
+			picker.size = func() (columns, rows int) { return 40, tt.rows }
+
+			enter := core.KeyEvent{Key: core.KeyEnter}
+			state := &pickerState{selectedIdx: tt.selected - 1}
+
+			request, done, err := picker.handlePickerKey(enter, state)
+			require.NoError(t, err)
+
+			// Another match than the highlighted one is picked only after the user has seen it selected.
+			if tt.wantRedraw {
+				assert.False(t, done)
+				assert.Empty(t, request)
+				assert.Contains(t, output.String(), pickerPrompt)
+
+				request, done, err = picker.handlePickerKey(enter, state)
+				require.NoError(t, err)
+			}
+
+			assert.True(t, done)
+			assert.Equal(t, tt.wantRequest, request)
+		})
+	}
 }

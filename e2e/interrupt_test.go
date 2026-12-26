@@ -158,7 +158,7 @@ func TestFuzzySearch_CtrlCOnlyClosesSearch(t *testing.T) {
 func TestFuzzySearch_EndOfSessionClearsMatches(t *testing.T) {
 	const (
 		// The codes that end the drawing of a list with one match: they move the cursor back to the query.
-		drawn = "\x1b[2A\rfuzzy> "
+		drawn = "\x1b[1A\rfuzzy> "
 		// The codes that clear the list and then the prompt of the editor above it.
 		cleared = "\r\x1b[K\x1b[J" + "\x1b[1A\x1b[2K" + hideCursor
 	)
