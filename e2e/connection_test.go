@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -90,6 +91,36 @@ func TestConnect_KeepsURLSecretsOutOfErrors(t *testing.T) {
 			for _, secret := range []string{"alice", "PASS", "WORD", "SECRET"} {
 				assert.NotContains(t, res.stdout+res.stderr, secret)
 			}
+		})
+	}
+}
+
+func TestConnect_KeepsURLSecretsFromRedirectTarget(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "no referer"},
+		{
+			name: "referer of the user",
+			args: []string{"-H", "Referer: https://example.com/page"},
+			want: []string{"https://example.com/page"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := startServer(t, push(text("hello")))
+			url := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.url+"/feed", http.StatusFound)
+			})
+
+			res := runWsget(t, append([]string{"ws" + strings.TrimPrefix(url, "http") + "/feed?token=SECRET"}, tt.args...)...)
+
+			require.Equal(t, 0, res.exitCode, res.output())
+			assert.Contains(t, res.stdout, "hello")
+			assert.Equal(t, tt.want, target.headers().Values("Referer"))
 		})
 	}
 }

@@ -71,8 +71,9 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 	}
 
 	httpCli := &http.Client{
-		Transport: newRequestLogger(opts.Output, opts.SkipSSLVerification),
-		Timeout:   opts.Timeout,
+		Transport:     newRequestLogger(opts.Output, opts.SkipSSLVerification),
+		CheckRedirect: checkRedirect,
+		Timeout:       opts.Timeout,
 	}
 
 	headers := make(http.Header)
@@ -122,6 +123,7 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // Connect establishes a WebSocket connection using the specified context.
 // It returns an error if the onMessage callback is not set, the connection attempt fails,
 // or if a connection is already established.
+// It follows at most 9 redirects, and a server that the handshake is redirected to does not learn the URL that redirected to it.
 // The error of a failed attempt shows a URL only without credentials, query string and fragment, because these can hold secrets.
 // The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
