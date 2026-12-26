@@ -1058,6 +1058,44 @@ func TestCLI_Run_PrintsHeldMessagesHoweverSessionEnds(t *testing.T) {
 	}
 }
 
+func TestCLI_Run_HeldMessageFailsToPrint(t *testing.T) {
+	errDiskFull := errors.New("disk full")
+	errBoom := errors.New("boom")
+
+	tests := []struct {
+		endErr  error
+		wantErr error
+		name    string
+	}{
+		{name: "exit command", endErr: ErrExit, wantErr: errDiskFull},
+		{name: "Ctrl+C", endErr: errCtrlC, wantErr: errCtrlC},
+		{name: "Ctrl+C in an editor", endErr: ErrInterrupted, wantErr: ErrInterrupted},
+		{name: "cancelled session", endErr: context.Canceled, wantErr: context.Canceled},
+		{name: "failed command", endErr: errBoom, wantErr: errBoom},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli, _ := newCLIWithBufferOutput(t)
+			cli.held = []Message{{Type: Response, Data: "held"}}
+
+			factory := NewMockCommandFactory(t)
+			factory.EXPECT().Create("print Response held").Return(executerFunc(func(ExecutionContext) (Executer, error) {
+				return nil, errDiskFull
+			}), nil).Once()
+
+			cli.cmdFactory = factory
+
+			end := executerFunc(func(ExecutionContext) (Executer, error) { return nil, tt.endErr })
+
+			err := cli.Run(t.Context(), RunOptions{Commands: []Executer{end}})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.wantErr == errDiskFull, errors.Is(err, errDiskFull))
+		})
+	}
+}
+
 func TestCLI_Run_CancelledDuringSleep(t *testing.T) {
 	wsConn := NewMockConnectionHandler(t)
 	wsConn.EXPECT().SetOnMessage(mock.Anything)

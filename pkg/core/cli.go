@@ -209,7 +209,7 @@ func (c *CLI) takeHeld() (Message, bool) {
 // An error that stopped opts.Commands before they all finished matches ErrCommandsUnfinished:
 // the error of a failed command, or the context's error when ctx is cancelled before the last
 // of them ran. A completed exit command, or a command interrupted by Ctrl+C, is returned as ErrExit and
-// does not match it.
+// does not match it. If a held message fails to print after an exit command, that error is returned instead.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	defer func() {
 		close(c.done)
@@ -234,24 +234,29 @@ func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 		err = errCtrlC
 	}
 
-	c.flushHeld(exCtx)
+	flushErr := c.flushHeld(exCtx)
+
+	// Only a completed exit command would hide the loss behind a success. An interrupt stays quiet, and the error
+	// of a failed command says more.
+	if flushErr != nil && errors.Is(err, ErrExit) && !errors.Is(err, errCtrlC) {
+		return flushErr
+	}
 
 	return err
 }
 
 // flushHeld prints the messages still held when the run ends, oldest first.
 // It needs neither the connection nor the session context, so it also works after an interrupt.
-// It stops at the first message that fails to print and does not report it: how the run
-// ended is already decided.
-func (c *CLI) flushHeld(exCtx ExecutionContext) {
+// It stops at the first message that fails to print and returns the error.
+func (c *CLI) flushHeld(exCtx ExecutionContext) error {
 	for {
 		msg, ok := c.takeHeld()
 		if !ok {
-			return
+			return nil
 		}
 
 		if err := c.printMessage(exCtx, msg); err != nil {
-			return
+			return err
 		}
 	}
 }
