@@ -892,3 +892,25 @@ func TestFuzzyPicker_UnknownWidthKeepsLongLines(t *testing.T) {
 	assert.Contains(t, output.String(), pickerPrompt+query+"\n")
 	assert.Contains(t, output.String(), "> "+request+"\033[0m")
 }
+
+func TestFuzzyPicker_FollowsTerminalWidth(t *testing.T) {
+	output := new(bytes.Buffer)
+	mockHistory := &MockHistoryRepo{}
+	mockHistory.On("FuzzySearch", mock.Anything).Return([]history.FuzzyMatch{})
+
+	columns := 40
+	picker := NewFuzzyPicker(output, mockHistory)
+	picker.width = func() int { return columns }
+	state := &pickerState{query: "a long query"}
+
+	_, _, err := picker.handlePickerKey(core.KeyEvent{Rune: '1'}, state)
+	assert.NoError(t, err)
+	assert.True(t, strings.HasSuffix(output.String(), "\rfuzzy> a long query1"), "output: %q", output)
+
+	// The terminal is resized while the picker is open.
+	columns = 18
+
+	_, _, err = picker.handlePickerKey(core.KeyEvent{Rune: '2'}, state)
+	assert.NoError(t, err)
+	assert.True(t, strings.HasSuffix(output.String(), "\rfuzzy> ...query12"), "output: %q", output)
+}
