@@ -36,6 +36,9 @@ func TestCommand_CtrlCEndsSession(t *testing.T) {
 
 	configDir := t.TempDir()
 	writeMacro(t, configDir, "pause.yaml", macroFile(serverDomain, pause, "send hello", "sleep 60", "send after"))
+	// A request of 16 MB blocks when nobody reads it. A script with that much text would take seconds to parse.
+	writeMacro(t, configDir, "flood.yaml", macroFile(serverDomain, "flood",
+		`'send {{$mb := printf "%01000000d" 0}}`+strings.Repeat("{{$mb}}", 16)+`'`))
 
 	tests := []struct {
 		serve   behaviour
@@ -49,6 +52,7 @@ func TestCommand_CtrlCEndsSession(t *testing.T) {
 		{name: "request with a limit", args: []string{"-r", "hello", "-w", "60"}},
 		{name: "wait", script: []string{"send hello", "wait 0", "send after"}},
 		{name: "sleep", script: []string{"send hello", "sleep 60", "send after"}},
+		{name: "send", script: []string{"send hello", "flood", "send after"}, serve: stuck},
 		{name: "ping", script: []string{"send hello", "ping", "send after"}, serve: stuck, running: "-> ping"},
 		{name: "repeat", script: []string{"send hello", "repeat 3 sleep 60", "send after"}},
 		{name: "macro", script: []string{pause, "send after"}},
