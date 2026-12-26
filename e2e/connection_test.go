@@ -167,6 +167,36 @@ func TestConnect_KeepsURLSecretsFromRedirectTarget(t *testing.T) {
 	}
 }
 
+func TestConnect_KeepsHeadersFromRedirectTarget(t *testing.T) {
+	target := startServer(t, push(text("hello")))
+	// The target accepts only its own origin.
+	origin := "http" + strings.TrimPrefix(target.url, "ws")
+	firstHeaders := make(chan http.Header, 1)
+	url := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		firstHeaders <- r.Header.Clone()
+
+		// The target listens on another port of the same address.
+		http.Redirect(w, r, target.url, http.StatusFound)
+	})
+
+	res := runWsget(t, "ws"+strings.TrimPrefix(url, "http"),
+		"-H", "X-Api-Key: SECRET", "-H", "Authorization: Bearer SECRET", "-H", "Origin: "+origin, "-H", "User-Agent: custom/1.0")
+
+	require.Equal(t, 0, res.exitCode, res.output())
+	assert.Contains(t, res.stdout, "hello")
+	assert.Equal(t, "Warning: redirected to another port, not sending: Authorization, X-Api-Key\n"+closeNotice, res.stderr)
+
+	first := <-firstHeaders
+	assert.Equal(t, "SECRET", first.Get("X-Api-Key"))
+	assert.Equal(t, "Bearer SECRET", first.Get("Authorization"))
+
+	headers := target.headers()
+	assert.NotContains(t, headers, "X-Api-Key")
+	assert.NotContains(t, headers, "Authorization")
+	assert.Equal(t, origin, headers.Get("Origin"))
+	assert.Equal(t, "custom/1.0", headers.Get("User-Agent"))
+}
+
 func TestVerbose_PrintsHandshake(t *testing.T) {
 	srv := startServer(t, push(text("hello")))
 

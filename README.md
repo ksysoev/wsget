@@ -50,6 +50,14 @@ wsget wss://ws.postman-echo.com/raw  -o output.txt
 
 An existing file is overwritten once the connection is established. If wsget fails to connect, the file keeps its content.
 
+Headers for the handshake request are given with the -H flag:
+
+```
+wsget wss://example.com -H "X-Api-Key: my-key"
+```
+
+If the server redirects the handshake to another host or port, or from `wss` to `ws`, wsget follows the redirect without these headers, because they can hold secrets. Only `Referer`, `User-Agent` and `Origin` are still sent. A warning on stderr names the headers that were left out. If the final server needs them, connect to its URL directly. A redirect from `ws` to `wss` on the default ports of the same host keeps all headers.
+
 ## CI / Headless Usage
 
 wsget automatically detects when it is running without a terminal (e.g. GitHub Actions, Docker, scripts) and disables interactive keyboard input. No extra flags are needed — the following patterns work out of the box in headless environments:
