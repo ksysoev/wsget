@@ -72,7 +72,7 @@ wsget wss://example.com -i script.yaml
 ```
 wsget wss://example.com --no-input | tee messages.log
 ```
-Only messages go to stdout. When the server closes the connection normally, wsget writes `Connection closed by the server` to stderr; errors are written to stderr as `Error: ...`.
+Only messages go to stdout. When the server closes the connection normally, wsget writes `Connection closed by the server` to stderr; errors are written to stderr as `Error: ...`, once, and make wsget exit with code 1 (see [Exit codes](#exit-codes)).
 
 In CI, where stdin is not a terminal, `--no-input` can be left out. In an interactive shell it is needed: piping only stdout keeps the keyboard on, so the request editor still starts.
 
@@ -86,6 +86,21 @@ wsget wss://example.com --no-input -i script.yaml
 - name: Test WebSocket server
   run: wsget wss://example.com -r '{"ping":1}' -w 5
 ```
+
+### Exit codes
+
+The exit code tells a script whether the session ended the way it was asked to:
+
+| Code | How the session ended |
+|------|-----------------------|
+| `0` | It was interrupted (Ctrl+C or a signal). |
+| `0` | An `exit` command completed: the end of a script that ends with `exit`, or the reply to `-r ... -w N`. This holds whatever the connection does right after it. |
+| `0` | The server closed the connection normally (close status 1000, or a close frame with no status) and no command given with `-r`, `-w` or `-i` was left unfinished. wsget writes `Connection closed by the server` to stderr. |
+| `1` | Anything reported as `Error: ...` on stderr: a failed connect, a read error (for example a message bigger than `-s`), a close with any other status (including 1001) or a dropped connection, a command or a send that failed, a `wait` that timed out (`-w N` with no reply in time). |
+| `1` | The server closed the connection normally before the commands given with `-r`, `-w` or `-i` finished, for example `-r ... -w 5` with a close instead of a reply. |
+| `1` | Invalid flags or arguments, or a session that could not be set up (for example an invalid header or an unreadable history file). These are the only failures that also print the usage text. |
+
+A session that fails after it was set up prints its error once and does not print the usage text.
 
 Example:
 

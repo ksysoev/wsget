@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,9 +79,11 @@ func TestCreateCommands(t *testing.T) {
 				waitResponse: 5,
 			},
 			expected: []core.Executer{
-				command.NewSend("test request"),
-				command.NewWaitForResp(5 * time.Second),
-				command.NewExit(),
+				command.NewSequence([]core.Executer{
+					command.NewSend("test request"),
+					command.NewWaitForResp(5 * time.Second),
+					command.NewExit(),
+				}),
 			},
 		},
 		{
@@ -123,9 +126,11 @@ func TestCreateCommands(t *testing.T) {
 			},
 			inputEnabled: true,
 			expected: []core.Executer{
-				command.NewSend("test request"),
-				command.NewWaitForResp(5 * time.Second),
-				command.NewExit(),
+				command.NewSequence([]core.Executer{
+					command.NewSend("test request"),
+					command.NewWaitForResp(5 * time.Second),
+					command.NewExit(),
+				}),
 			},
 		},
 		{
@@ -203,9 +208,11 @@ func TestInitRunOptions(t *testing.T) {
 			},
 			expected: &core.RunOptions{
 				Commands: []core.Executer{
-					command.NewSend("test request"),
-					command.NewWaitForResp(5 * time.Second),
-					command.NewExit(),
+					command.NewSequence([]core.Executer{
+						command.NewSend("test request"),
+						command.NewWaitForResp(5 * time.Second),
+						command.NewExit(),
+					}),
 				},
 			},
 			expectError: false,
@@ -332,10 +339,97 @@ func TestRunConnectCmd_InvalidHeaders(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unable to connect to the server")
 }
+
+// closedPortURL returns a ws:// URL of a local port that nothing listens on.
+func closedPortURL(t *testing.T) string {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	addr := listener.Addr().String()
+
+	require.NoError(t, listener.Close())
+
+	return "ws://" + addr
+}
+
 func TestRunConnectCmd_FailToConnect(t *testing.T) {
-	ctx := context.Background()
-	err := runConnectCmd(ctx, &flags{}, []string{"ws://localhost:0"})
-	assert.Error(t, err)
+	args := &flags{
+		waitResponse: -1,
+		noInput:      true,
+		configDir:    t.TempDir(),
+	}
+
+	wsURL := closedPortURL(t)
+
+	var err error
+
+	stdout, stderr := captureOutput(t, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err = runConnectCmd(ctx, args, []string{wsURL})
+	})
+
+	require.Error(t, err)
+	assert.ErrorAs(t, err, &reportedError{}, "a failed session is returned as already reported")
+	assert.NotContains(t, stdout, "Error:", "errors must not be written to stdout")
+	assert.True(t, strings.HasPrefix(stderr, "Error: websocket connection failed:"), "stderr: %q", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "\n"), "exactly one line is expected: %q", stderr)
+}
+
+func TestConnectCommand_FailedSessionIsReportedOnce(t *testing.T) {
+	wsURL := closedPortURL(t)
+
+	cmd := InitCommands("test")
+
+	var cmdOut, cmdErr bytes.Buffer
+
+	cmd.SetOut(&cmdOut)
+	cmd.SetErr(&cmdErr)
+	cmd.SetArgs([]string{wsURL, "--no-input", "--config-dir", t.TempDir()})
+
+	var err error
+
+	stdout, stderr := captureOutput(t, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err = cmd.ExecuteContext(ctx)
+	})
+
+	require.Error(t, err, "a failed session must give a non-zero exit code")
+
+	all := stdout + stderr + cmdOut.String() + cmdErr.String()
+
+	assert.True(t, strings.HasPrefix(stderr, "Error: websocket connection failed:"), "stderr: %q", stderr)
+	assert.Equal(t, 1, strings.Count(all, "Error:"), "the error must be printed exactly once: %q", all)
+	assert.NotContains(t, all, "Usage:", "a failed session must not print the usage text")
+}
+
+func TestConnectCommand_FlagErrorPrintsUsage(t *testing.T) {
+	cmd := InitCommands("test")
+
+	var cmdOut, cmdErr bytes.Buffer
+
+	cmd.SetOut(&cmdOut)
+	cmd.SetErr(&cmdErr)
+	cmd.SetArgs([]string{"ws://127.0.0.1:1", "--no-such-flag"})
+
+	var err error
+
+	stdout, stderr := captureOutput(t, func() {
+		err = cmd.ExecuteContext(context.Background())
+	})
+
+	require.Error(t, err)
+
+	all := stdout + stderr + cmdOut.String() + cmdErr.String()
+
+	assert.Equal(t, 1, strings.Count(all, "Error:"), "the error must be printed exactly once: %q", all)
+	assert.Contains(t, all, "unknown flag: --no-such-flag")
+	assert.Contains(t, all, "Usage:", "an error in the flags still prints the usage text")
 }
 
 func TestRunConnectCmd_NoURL(t *testing.T) {
@@ -612,6 +706,7 @@ func TestReportRunError(t *testing.T) {
 		{name: "cancelled", err: context.Canceled, want: ""},
 		{name: "wrapped cancelled", err: fmt.Errorf("CLI run failed: %w", context.Canceled), want: ""},
 		{name: "interrupted", err: fmt.Errorf("CLI run failed: %w", core.ErrInterrupted), want: ""},
+		{name: "exit", err: fmt.Errorf("CLI run failed: %w", core.ErrExit), want: ""},
 		{name: "failure", err: errors.New("websocket connection failed"), want: "Error: websocket connection failed\n"},
 		{
 			name: "normal close by the server",
@@ -622,6 +717,11 @@ func TestReportRunError(t *testing.T) {
 			name: "dropped connection",
 			err:  fmt.Errorf("websocket connection failed: %w", ws.ErrConnectionClosed),
 			want: "Error: websocket connection failed: connection closed\n",
+		},
+		{
+			name: "normal close with unfinished commands",
+			err:  errUnfinished,
+			want: "Error: connection closed by the server before the commands finished\n",
 		},
 	}
 
@@ -636,29 +736,161 @@ func TestReportRunError(t *testing.T) {
 	}
 }
 
-func TestSessionError(t *testing.T) {
-	normalClose := fmt.Errorf("websocket connection failed: %w", ws.ErrNormalClosure)
-	dropped := fmt.Errorf("websocket connection failed: %w", ws.ErrConnectionClosed)
-	cmdFailed := fmt.Errorf("CLI run failed: failed to send ping: %w", ws.ErrConnectionClosed)
+func TestSessionResult(t *testing.T) {
+	failure := errors.New("websocket connection failed")
 
 	tests := []struct {
-		runErr  error
-		connErr error
-		want    error
-		name    string
+		err      error
+		name     string
+		wantFail bool
 	}{
-		{name: "no errors", runErr: nil, connErr: nil, want: nil},
-		{name: "normal close reported first", runErr: normalClose, connErr: normalClose, want: normalClose},
-		{name: "command fails before the normal close is reported", runErr: cmdFailed, connErr: normalClose, want: normalClose},
-		{name: "command fails on a dropped connection", runErr: cmdFailed, connErr: dropped, want: cmdFailed},
-		{name: "command fails while connected", runErr: cmdFailed, connErr: nil, want: cmdFailed},
+		{name: "no error", err: nil},
+		{name: "cancelled", err: fmt.Errorf("CLI run failed: %w", context.Canceled)},
+		{name: "interrupted", err: fmt.Errorf("CLI run failed: %w", core.ErrInterrupted)},
+		{name: "exit", err: fmt.Errorf("CLI run failed: %w", core.ErrExit)},
+		{name: "normal close by the server", err: fmt.Errorf("websocket connection failed: %w", ws.ErrNormalClosure)},
+		{name: "failure", err: failure, wantFail: true},
+		{
+			name:     "dropped connection",
+			err:      fmt.Errorf("websocket connection failed: %w", ws.ErrConnectionClosed),
+			wantFail: true,
+		},
+		{name: "normal close with unfinished commands", err: errUnfinished, wantFail: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, sessionError(tt.runErr, tt.connErr))
+			got := sessionResult(tt.err)
+
+			if !tt.wantFail {
+				assert.NoError(t, got)
+
+				return
+			}
+
+			require.Error(t, got)
+			assert.ErrorAs(t, got, &reportedError{})
+			assert.ErrorIs(t, got, tt.err)
+			assert.EqualError(t, got, tt.err.Error())
 		})
 	}
+}
+
+func TestSessionError(t *testing.T) {
+	normalClose := fmt.Errorf("websocket connection failed: %w", ws.ErrNormalClosure)
+	dropped := fmt.Errorf("websocket connection failed: %w", ws.ErrConnectionClosed)
+	abnormal := errors.New("websocket connection failed: connection closed: StatusInternalError boom")
+	cmdFailed := fmt.Errorf("failed to send ping: %w", ws.ErrConnectionClosed)
+	runCmdFailed := fmt.Errorf("CLI run failed: %w", cmdFailed)
+	// The shape core.CLI.Run gives the error of a queued command that did not finish.
+	unfinished := fmt.Errorf("%w: %w", core.ErrCommandsUnfinished, cmdFailed)
+	runUnfinished := fmt.Errorf("CLI run failed: %w", unfinished)
+	runExit := fmt.Errorf("CLI run failed: %w", core.ErrExit)
+
+	tests := []struct {
+		want error
+		name string
+		end  sessionEnd
+	}{
+		{name: "no errors", end: sessionEnd{}, want: nil},
+		{
+			name: "completed exit",
+			end:  sessionEnd{runErr: runExit, cliErr: core.ErrExit, queued: true},
+			want: nil,
+		},
+		{
+			name: "completed exit beats an abnormal close",
+			end:  sessionEnd{runErr: abnormal, connErr: abnormal, cliErr: core.ErrExit, queued: true},
+			want: nil,
+		},
+		{
+			name: "completed exit beats a normal close",
+			end:  sessionEnd{runErr: normalClose, connErr: normalClose, cliErr: core.ErrExit, queued: true},
+			want: nil,
+		},
+		{
+			name: "cancelled by the user with commands unfinished",
+			end:  sessionEnd{runErr: runUnfinished, cliErr: unfinished, userCancelled: true, queued: true},
+			want: nil,
+		},
+		{
+			name: "cancelled by the user beats a normal close with commands unfinished",
+			end: sessionEnd{
+				runErr: normalClose, connErr: normalClose, cliErr: unfinished, userCancelled: true, queued: true,
+			},
+			want: nil,
+		},
+		{
+			name: "cancelled by the user beats an abnormal close",
+			end:  sessionEnd{runErr: abnormal, connErr: abnormal, userCancelled: true},
+			want: nil,
+		},
+		{
+			name: "normal close with nothing queued",
+			end:  sessionEnd{runErr: normalClose, connErr: normalClose},
+			want: normalClose,
+		},
+		{
+			name: "normal close after the queued commands finished",
+			end:  sessionEnd{runErr: normalClose, connErr: normalClose, queued: true},
+			want: normalClose,
+		},
+		{
+			name: "normal close cuts off queued commands",
+			end:  sessionEnd{runErr: normalClose, connErr: normalClose, cliErr: unfinished, queued: true},
+			want: errUnfinished,
+		},
+		{
+			name: "queued command fails before the normal close is reported",
+			end:  sessionEnd{runErr: runUnfinished, connErr: normalClose, cliErr: unfinished, queued: true},
+			want: errUnfinished,
+		},
+		{
+			name: "normal close before the queued commands started",
+			end: sessionEnd{
+				runErr: normalClose, connErr: normalClose, cliErr: core.ErrCommandsUnfinished, queued: true,
+			},
+			want: errUnfinished,
+		},
+		{
+			name: "normal close before a run with nothing queued started",
+			end:  sessionEnd{runErr: normalClose, connErr: normalClose, cliErr: core.ErrCommandsUnfinished},
+			want: normalClose,
+		},
+		{
+			name: "typed command fails before the normal close is reported",
+			end:  sessionEnd{runErr: runCmdFailed, connErr: normalClose, cliErr: cmdFailed, queued: true},
+			want: normalClose,
+		},
+		{
+			name: "command fails on a dropped connection",
+			end:  sessionEnd{runErr: runCmdFailed, connErr: dropped, cliErr: cmdFailed},
+			want: runCmdFailed,
+		},
+		{
+			name: "queued command fails on a dropped connection",
+			end:  sessionEnd{runErr: dropped, connErr: dropped, cliErr: unfinished, queued: true},
+			want: dropped,
+		},
+		{
+			name: "queued command fails while connected",
+			end:  sessionEnd{runErr: runUnfinished, cliErr: unfinished, queued: true},
+			want: runUnfinished,
+		},
+		{
+			name: "abnormal close",
+			end:  sessionEnd{runErr: abnormal, connErr: abnormal},
+			want: abnormal,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sessionError(tt.end))
+		})
+	}
+
+	assert.NotErrorIs(t, errUnfinished, ws.ErrNormalClosure, "unfinished commands are a failure, not a notice")
 }
 
 func TestRunConnectCmd_ServerClosesNormally(t *testing.T) {
@@ -713,11 +945,298 @@ func TestRunConnectCmd_ServerClosesAbnormally(t *testing.T) {
 		err = runConnectCmd(ctx, args, []string{"ws://" + server.Listener.Addr().String()})
 	})
 
-	assert.NoError(t, err)
+	require.Error(t, err, "an abnormal close must give a non-zero exit code")
+	assert.ErrorAs(t, err, &reportedError{}, "a failed session is returned as already reported")
 	assert.NotContains(t, stdout, "Error:", "errors must not be written to stdout")
 	assert.True(t, strings.HasPrefix(stderr, "Error: websocket connection failed:"), "stderr: %q", stderr)
+	assert.Equal(t, 1, strings.Count(stderr, "Error:"), "the error must be printed exactly once: %q", stderr)
 	assert.Contains(t, stderr, "boom")
 	assert.NotContains(t, stderr, "Connection closed by the server")
+}
+
+// sessionServer describes what a test server does with a connection it accepted.
+type sessionServer struct {
+	// push is sent to the client right after the connection is accepted, if not empty.
+	push string
+	// closeCode is the status the server closes the connection with; it is ignored when drop or hold is set.
+	closeCode websocket.StatusCode
+	// readFirst makes the server wait for one client message before it goes on.
+	readFirst bool
+	// reply makes the server answer the first client message; it implies readFirst.
+	reply bool
+	// drop makes the server cut the connection without a close frame.
+	drop bool
+	// hold makes the server keep the connection open and silent until the client leaves.
+	hold bool
+}
+
+// handler returns the HTTP handler that serves a WebSocket connection the way s describes.
+func (s sessionServer) handler() http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		defer func() { _ = c.CloseNow() }()
+
+		if s.push != "" {
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(s.push)); err != nil {
+				return
+			}
+		}
+
+		if s.readFirst || s.reply {
+			if _, _, err := c.Read(r.Context()); err != nil {
+				return
+			}
+		}
+
+		if s.reply {
+			if err := c.Write(r.Context(), websocket.MessageText, []byte("the reply")); err != nil {
+				return
+			}
+		}
+
+		switch {
+		case s.hold:
+			for {
+				if _, _, err := c.Read(r.Context()); err != nil {
+					return
+				}
+			}
+		case s.drop:
+			// The deferred CloseNow cuts the connection without a close frame.
+		default:
+			_ = c.Close(s.closeCode, "")
+		}
+	})
+}
+
+func TestRunConnectCmd_SessionEndings(t *testing.T) {
+	const notice = "Connection closed by the server\n"
+
+	tests := []struct {
+		wantErr      error
+		name         string
+		request      string
+		script       string
+		wantStderr   string
+		wantStdout   string
+		server       sessionServer
+		maxMsgSize   int64
+		waitResponse int
+		repeat       int
+		wantFail     bool
+	}{
+		{
+			name:         "read error: message too big",
+			server:       sessionServer{push: strings.Repeat("x", 200), hold: true},
+			waitResponse: -1,
+			maxMsgSize:   10,
+			wantFail:     true,
+			wantStderr:   "Error: websocket connection failed:",
+		},
+		{
+			name:         "dropped connection",
+			server:       sessionServer{drop: true},
+			waitResponse: -1,
+			wantFail:     true,
+			wantStderr:   "Error: websocket connection failed:",
+		},
+		{
+			name:         "close with status 1011",
+			server:       sessionServer{closeCode: websocket.StatusInternalError},
+			waitResponse: -1,
+			wantFail:     true,
+			wantStderr:   "Error: websocket connection failed:",
+		},
+		{
+			name:         "close with status 1001",
+			server:       sessionServer{closeCode: websocket.StatusGoingAway},
+			waitResponse: -1,
+			wantFail:     true,
+			wantStderr:   "Error: websocket connection failed:",
+		},
+		{
+			name:         "close with status 1000 and nothing queued",
+			server:       sessionServer{push: "only message", closeCode: websocket.StatusNormalClosure},
+			waitResponse: -1,
+			wantStdout:   "only message",
+			wantStderr:   notice,
+		},
+		{
+			name:         "close frame without a status code and nothing queued",
+			server:       sessionServer{push: "only message", closeCode: websocket.StatusNoStatusRcvd},
+			waitResponse: -1,
+			wantStdout:   "only message",
+			wantStderr:   notice,
+		},
+		{
+			name:         "script with a command that fails",
+			server:       sessionServer{hold: true},
+			script:       "- sendbin !!!\n",
+			waitResponse: -1,
+			wantFail:     true,
+			wantErr:      core.ErrCommandsUnfinished,
+			wantStderr:   "Error: CLI run failed:",
+		},
+		{
+			name:         "request with no reply before the timeout",
+			server:       sessionServer{hold: true},
+			request:      "ping",
+			waitResponse: 1,
+			wantFail:     true,
+			wantErr:      context.DeadlineExceeded,
+			wantStderr:   "Error: CLI run failed:",
+		},
+		{
+			name:         "request cut off by a normal close before the reply",
+			server:       sessionServer{readFirst: true, closeCode: websocket.StatusNormalClosure},
+			request:      "ping",
+			waitResponse: 5,
+			repeat:       5,
+			wantFail:     true,
+			wantErr:      errUnfinished,
+			wantStderr:   "Error: connection closed by the server before the commands finished\n",
+		},
+		{
+			name:         "request cut off by a close frame without a status code",
+			server:       sessionServer{readFirst: true, closeCode: websocket.StatusNoStatusRcvd},
+			request:      "ping",
+			waitResponse: 5,
+			repeat:       5,
+			wantFail:     true,
+			wantErr:      errUnfinished,
+			wantStderr:   "Error: connection closed by the server before the commands finished\n",
+		},
+		{
+			name:         "script cut off by a normal close with commands left",
+			server:       sessionServer{readFirst: true, closeCode: websocket.StatusNormalClosure},
+			script:       "- send ping\n- wait 5\n- exit\n",
+			waitResponse: -1,
+			repeat:       5,
+			wantFail:     true,
+			wantErr:      errUnfinished,
+			wantStderr:   "Error: connection closed by the server before the commands finished\n",
+		},
+		{
+			name:         "script finished before a normal close",
+			server:       sessionServer{reply: true, closeCode: websocket.StatusNormalClosure},
+			script:       "- send ping\n- wait 5\n",
+			waitResponse: -1,
+			repeat:       5,
+			wantStdout:   "the reply",
+			wantStderr:   notice,
+		},
+		{
+			name:         "request with a reply",
+			server:       sessionServer{reply: true, hold: true},
+			request:      "ping",
+			waitResponse: 5,
+			wantStdout:   "the reply",
+		},
+		{
+			name:         "request with a reply and a normal close right after it",
+			server:       sessionServer{reply: true, closeCode: websocket.StatusNormalClosure},
+			request:      "ping",
+			waitResponse: 5,
+			repeat:       20,
+			wantStdout:   "the reply",
+		},
+		{
+			name:         "request with a reply and an abnormal close right after it",
+			server:       sessionServer{reply: true, closeCode: websocket.StatusInternalError},
+			request:      "ping",
+			waitResponse: 5,
+			repeat:       20,
+			wantStdout:   "the reply",
+		},
+		{
+			name:         "request with a reply and a dropped connection right after it",
+			server:       sessionServer{reply: true, drop: true},
+			request:      "ping",
+			waitResponse: 5,
+			repeat:       20,
+			wantStdout:   "the reply",
+		},
+		{
+			name:         "script that ends with exit",
+			server:       sessionServer{reply: true, hold: true},
+			script:       "- send ping\n- wait 5\n- exit\n",
+			waitResponse: -1,
+			wantStdout:   "the reply",
+		},
+		{
+			name:         "script that ends with exit and an abnormal close right after the reply",
+			server:       sessionServer{reply: true, closeCode: websocket.StatusInternalError},
+			script:       "- send ping\n- wait 5\n- exit\n",
+			waitResponse: -1,
+			repeat:       20,
+			wantStdout:   "the reply",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(tt.server.handler())
+			defer server.Close()
+
+			wsURL := "ws://" + server.Listener.Addr().String()
+
+			for range max(tt.repeat, 1) {
+				args := &flags{
+					request:      tt.request,
+					waitResponse: tt.waitResponse,
+					maxMsgSize:   tt.maxMsgSize,
+					noInput:      true,
+					configDir:    t.TempDir(),
+				}
+
+				if tt.script != "" {
+					args.inputFile = filepath.Join(t.TempDir(), "script.yaml")
+					require.NoError(t, os.WriteFile(args.inputFile, []byte(tt.script), 0o600))
+				}
+
+				var (
+					err     error
+					elapsed time.Duration
+				)
+
+				stdout, stderr := captureOutput(t, func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+
+					start := time.Now()
+					err = runConnectCmd(ctx, args, []string{wsURL})
+					elapsed = time.Since(start)
+				})
+
+				// A session that reaches the deadline of the test would end without an error and hide a hang.
+				require.Less(t, elapsed, 4*time.Second, "the session must end on its own")
+				assert.NotContains(t, stdout, "Error:", "errors must not be written to stdout")
+				assert.Contains(t, stdout, tt.wantStdout)
+
+				if !tt.wantFail {
+					require.NoError(t, err)
+					assert.Equal(t, tt.wantStderr, stderr)
+
+					continue
+				}
+
+				require.Error(t, err, "a failed session must give a non-zero exit code")
+				assert.ErrorAs(t, err, &reportedError{}, "a failed session is returned as already reported")
+				assert.True(t, strings.HasPrefix(stderr, tt.wantStderr), "stderr: %q", stderr)
+				assert.Equal(t, 1, strings.Count(stderr, "Error:"), "the error must be printed exactly once: %q", stderr)
+				assert.Equal(t, 1, strings.Count(stderr, "\n"), "exactly one line is expected: %q", stderr)
+				assert.NotContains(t, stderr, "Connection closed by the server")
+
+				if tt.wantErr != nil {
+					assert.ErrorIs(t, err, tt.wantErr)
+				}
+			}
+		})
+	}
 }
 
 func TestRunConnectCmd_SuccessConnect(t *testing.T) {

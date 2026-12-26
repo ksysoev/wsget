@@ -35,21 +35,54 @@ const (
 	defaultConfigDir = ".wsget"
 )
 
+// errUnfinished is the error of a session whose server closed the connection normally while commands queued
+// by -r, -w or -i were not finished. It does not wrap ws.ErrNormalClosure: it is a failure, not a notice.
+var errUnfinished = errors.New("connection closed by the server before the commands finished")
+
+// reportedError marks the error of a failed session that was already written to stderr.
+// The caller must not print it again; it only has to turn it into a non-zero exit code.
+type reportedError struct {
+	err error
+}
+
+// Error returns the message of the wrapped error, unchanged.
+func (e reportedError) Error() string {
+	return e.err.Error()
+}
+
+// Unwrap returns the wrapped error, so errors.Is and errors.As see the cause.
+func (e reportedError) Unwrap() error {
+	return e.err
+}
+
 // createConnectRunner creates a runner function for the connect command.
 // It takes a single parameter args of type *flags.
 // It returns a function that takes a *cobra.Command and a slice of strings, and returns an error.
 // The returned function calls runConnectCmd with the provided command, args, and unnamedArgs.
-// It returns an error if runConnectCmd encounters any issues.
+// It returns an error if runConnectCmd encounters any issues. The error of a failed session is already
+// written to stderr, so the returned function tells cobra to print neither the error nor the usage text
+// for it; an error from before the session started is left for cobra to print.
 func createConnectRunner(args *flags) func(cmd *cobra.Command, args []string) error {
 	return func(cmd *cobra.Command, unnamedArgs []string) error {
-		return runConnectCmd(cmd.Context(), args, unnamedArgs)
+		err := runConnectCmd(cmd.Context(), args, unnamedArgs)
+
+		var reported reportedError
+		if errors.As(err, &reported) {
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+		}
+
+		return err
 	}
 }
 
 // runConnectCmd establishes a WebSocket connection and starts a CLI client session.
 // It takes ctx of type context.Context, args of type *flags, and unnamedArgs of type []string.
-// It returns an error if the WebSocket connection cannot be established, the CLI cannot be started, or the client fails to run.
-// It returns nil if the client is interrupted gracefully.
+// It returns an error if the arguments are invalid or the session cannot be set up, and nil if the session
+// ends the way it was asked to: ctx is cancelled, an exit command completes, or the server closes the
+// connection normally with no command queued by -r, -w or -i left unfinished.
+// A session that ends with an error writes one "Error: ..." line to stderr and returns that error as a
+// reportedError, so the caller exits with a non-zero code without printing it again.
 func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -139,6 +172,9 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return fmt.Errorf("failed to initialize run options: %w", err)
 	}
 
+	// sessionCtx is cancelled only by the caller; ctx below is also cancelled when a goroutine of the session fails.
+	sessionCtx := ctx
+
 	eg, ctx := errgroup.WithContext(ctx)
 
 	if inputEnabled {
@@ -167,55 +203,132 @@ func runConnectCmd(ctx context.Context, args *flags, unnamedArgs []string) error
 		return nil
 	})
 
+	// cliErr is written by the CLI goroutine and read only after eg.Wait returns.
+	var cliErr error
+
 	eg.Go(func() error {
 		select {
 		case <-ctx.Done():
+			// The run never started, so none of the queued commands ran.
+			cliErr = core.ErrCommandsUnfinished
+
 			return nil
 		case <-wsConn.Ready():
 		}
 
-		if err := client.Run(ctx, *opts); err != nil {
-			return fmt.Errorf("CLI run failed: %w", err)
+		if cliErr = client.Run(ctx, *opts); cliErr != nil {
+			return fmt.Errorf("CLI run failed: %w", cliErr)
 		}
 
 		return nil
 	})
 
-	reportRunError(os.Stderr, sessionError(eg.Wait(), connErr))
+	runErr := eg.Wait()
 
-	return nil
+	err = sessionError(sessionEnd{
+		runErr:        runErr,
+		connErr:       connErr,
+		cliErr:        cliErr,
+		userCancelled: sessionCtx.Err() != nil,
+		queued:        args.request != "" || args.inputFile != "",
+	})
+
+	reportRunError(os.Stderr, err)
+
+	return sessionResult(err)
+}
+
+// sessionEnd holds what is known when a session is over.
+type sessionEnd struct {
+	// runErr is the first error of the session's goroutines.
+	runErr error
+	// connErr is the error the connection ended with.
+	connErr error
+	// cliErr is the error the CLI run ended with; it matches core.ErrCommandsUnfinished if the run never started.
+	cliErr error
+	// userCancelled tells that the caller cancelled the session, for example on a signal.
+	userCancelled bool
+	// queued tells that commands were queued by -r, -w or -i.
+	queued bool
 }
 
 // sessionError picks the error that explains why a session ended.
-// It takes runErr of type error, the first error of the session's goroutines, and connErr of type error,
-// the error the connection ended with.
-// It returns connErr if the server closed the connection normally, and runErr otherwise. A command that was
-// writing when the server closed can fail first, and its error would hide the normal close behind it.
-func sessionError(runErr, connErr error) error {
-	if errors.Is(connErr, ws.ErrNormalClosure) {
-		return connErr
+// It takes end of type sessionEnd, what is known about the finished session.
+// It returns nil if an exit command completed or the caller cancelled the session: both are the end that was
+// asked for, whatever the connection did at the same time.
+// If the server closed the connection normally, it returns errUnfinished when commands queued by -r, -w or -i
+// did not finish, and the connection's error otherwise. A command that was writing when the server closed can
+// fail first, and its error would hide the normal close behind it.
+// In every other case it returns the first error of the session's goroutines.
+func sessionError(end sessionEnd) error {
+	if errors.Is(end.cliErr, core.ErrExit) || end.userCancelled {
+		return nil
 	}
 
-	return runErr
+	if errors.Is(end.connErr, ws.ErrNormalClosure) {
+		if end.queued && errors.Is(end.cliErr, core.ErrCommandsUnfinished) {
+			return errUnfinished
+		}
+
+		return end.connErr
+	}
+
+	return end.runErr
+}
+
+// ending names the way a session ended, as far as reporting and the exit code are concerned.
+type ending int
+
+const (
+	// endingQuiet is a session that ended without an error, or was cancelled or interrupted by the user.
+	endingQuiet ending = iota
+	// endingNotice is a session the server closed normally.
+	endingNotice
+	// endingFailure is a session that ended with any other error.
+	endingFailure
+)
+
+// classifyEnding tells how the result of a session is reported.
+// It takes err of type error, the result of the session.
+// It returns endingQuiet for nil, a cancellation or an interruption, endingNotice for a normal close by the
+// server, and endingFailure for any other error. reportRunError and sessionResult both rely on it, so what is
+// printed as "Error: ..." and what gives a non-zero exit code cannot drift apart.
+func classifyEnding(err error) ending {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, core.ErrInterrupted):
+		return endingQuiet
+	case errors.Is(err, ws.ErrNormalClosure):
+		return endingNotice
+	default:
+		return endingFailure
+	}
 }
 
 // reportRunError reports how a session ended.
 // It takes stderr of type io.Writer, where the report goes, and err of type error, the result of the session.
 // A session that ended without an error, or was cancelled or interrupted by the user, writes nothing.
 // A normal close by the server writes one neutral notice. Any other error writes one "Error: ..." line.
-// The error is not returned, so it does not change the exit code.
+// The exit code is decided by sessionResult, which follows the same classification.
 func reportRunError(stderr io.Writer, err error) {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrInterrupted) {
-		return
-	}
-
-	if errors.Is(err, ws.ErrNormalClosure) {
+	switch classifyEnding(err) {
+	case endingQuiet:
+	case endingNotice:
 		_, _ = fmt.Fprintln(stderr, "Connection closed by the server")
+	case endingFailure:
+		_, _ = fmt.Fprintln(stderr, "Error:", err)
+	}
+}
 
-		return
+// sessionResult turns the result of a session into the error runConnectCmd returns.
+// It takes err of type error, the result of the session, already reported by reportRunError.
+// It returns nil if the session did not fail, and err wrapped in a reportedError if it was reported as
+// "Error: ...", so the process exits with a non-zero code and the error is not printed twice.
+func sessionResult(err error) error {
+	if classifyEnding(err) != endingFailure {
+		return nil
 	}
 
-	_, _ = fmt.Fprintln(stderr, "Error:", err)
+	return reportedError{err: err}
 }
 
 // saveHistory saves a history by closing it and reports a failed save as a warning.
@@ -270,7 +383,9 @@ func initRunOptions(args *flags, inputEnabled, interactive bool) (opts *core.Run
 // It takes args of type *flags, which contains the command-line arguments, and inputEnabled,
 // which tells whether keyboard input is read.
 // It returns a slice of core.Executer, which represents the sequence of commands to be executed.
-// If args.request is not empty, it creates a Send command and optionally adds WaitForResp and Exit commands if args.waitResponse is non-negative.
+// If args.request is not empty, it creates a Send command. If args.waitResponse is also non-negative, it
+// returns one Sequence of Send, WaitForResp and Exit instead: a sequence runs to its end, so the Exit that
+// follows a reply is not skipped when the connection ends right after the reply.
 // If args.inputFile is not empty, it creates an InputFileCommand.
 // If neither args.request nor args.inputFile is provided, it defaults to creating an Edit command when
 // inputEnabled is true. With input disabled nobody could type into the editor, so it returns no
@@ -283,11 +398,11 @@ func createCommands(args *flags, inputEnabled bool) []core.Executer {
 		executers = []core.Executer{command2.NewSend(args.request)}
 
 		if args.waitResponse >= 0 {
-			executers = append(
-				executers,
-				command2.NewWaitForResp(time.Duration(args.waitResponse)*time.Second),
+			executers = []core.Executer{command2.NewSequence([]core.Executer{
+				command2.NewSend(args.request),
+				command2.NewWaitForResp(time.Duration(args.waitResponse) * time.Second),
 				command2.NewExit(),
-			)
+			})}
 		}
 	case args.inputFile != "":
 		executers = []core.Executer{command2.NewInputFileCommand(args.inputFile)}

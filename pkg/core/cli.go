@@ -22,7 +22,39 @@ const (
 	DefaultPingTimeout = 10 * time.Second
 )
 
+// ErrInterrupted is returned when a session is interrupted: by the user leaving the editor or a picker with
+// Ctrl+C, by a completed exit command (see ErrExit), or by the editor when the session context is cancelled.
 var ErrInterrupted = fmt.Errorf("interrupted")
+
+// ErrExit is returned by a completed exit command: the session ends because it was asked to.
+// It wraps ErrInterrupted, so errors.Is matches both.
+var ErrExit = fmt.Errorf("exit: %w", ErrInterrupted)
+
+// ErrCommandsUnfinished matches, via errors.Is, any error Run returns because the commands of
+// RunOptions.Commands did not all finish: one of them failed, or the context was cancelled before the last
+// of them ran. A completed exit command does not count as unfinished.
+var ErrCommandsUnfinished = errors.New("commands not finished")
+
+// unfinishedError marks an error that stopped the commands of RunOptions.Commands before they all finished.
+// It keeps the message of the error it wraps and matches ErrCommandsUnfinished with errors.Is.
+type unfinishedError struct {
+	err error
+}
+
+// Error returns the message of the wrapped error, unchanged.
+func (e unfinishedError) Error() string {
+	return e.err.Error()
+}
+
+// Unwrap returns the wrapped error, so errors.Is and errors.As see the cause.
+func (e unfinishedError) Unwrap() error {
+	return e.err
+}
+
+// Is reports whether target is ErrCommandsUnfinished.
+func (e unfinishedError) Is(target error) bool {
+	return target == ErrCommandsUnfinished
+}
 
 type CLI struct {
 	formater    Formater
@@ -161,9 +193,12 @@ func (c *CLI) takeHeld() (Message, bool) {
 // messages and executes the command each of them maps to, until ctx is cancelled.
 // Messages held while a ping was waiting are printed before any new event is taken,
 // and before Run returns the error of a failed command, so a failed ping loses none.
-// It returns nil when ctx is cancelled between commands, and an error if a command
-// fails to be created or executed; a command interrupted by the cancellation fails
+// It returns nil when ctx is cancelled after opts.Commands finished, and an error if a
+// command fails to be created or executed; a command interrupted by the cancellation fails
 // with an error that wraps the context's error.
+// An error that stopped opts.Commands before they all finished matches ErrCommandsUnfinished:
+// the error of a failed command, or the context's error when ctx is cancelled before the last
+// of them ran. A completed exit command is returned as ErrExit and does not match it.
 func (c *CLI) Run(ctx context.Context, opts RunOptions) error {
 	defer func() {
 		close(c.done)
@@ -210,12 +245,17 @@ func (c *CLI) run(ctx context.Context, exCtx ExecutionContext, cmds []Executer) 
 	// Pending commands are drained before any key event or message is taken, so a
 	// command that waits for a response receives it instead of the loop.
 	for _, cmd := range cmds {
-		if ctx.Err() != nil {
-			return nil
+		if err := ctx.Err(); err != nil {
+			return unfinishedError{err: err}
 		}
 
 		if err := execute(exCtx, cmd); err != nil {
-			return err
+			// A completed exit is the end the commands asked for, not unfinished work.
+			if errors.Is(err, ErrExit) {
+				return err
+			}
+
+			return unfinishedError{err: err}
 		}
 	}
 
