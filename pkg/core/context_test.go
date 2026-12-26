@@ -5,9 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/fatih/color"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -356,6 +359,60 @@ func TestExecutionContext_PrintToFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecutionContext_PrintToFile_ControlCharacters(t *testing.T) {
+	const data = "a\x1b[2Jb\rc\u009b\r\n\té"
+
+	t.Run("kept in a regular file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "output.txt")
+
+		file, err := os.Create(path)
+		require.NoError(t, err)
+
+		defer func() { _ = file.Close() }()
+
+		require.NoError(t, (&executionContext{outputFile: file}).PrintToFile(data))
+
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, data+"\n", string(content))
+	})
+
+	t.Run("kept in a pipe", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+
+		defer func() { _ = reader.Close() }()
+
+		err = (&executionContext{outputFile: writer}).PrintToFile(data)
+		require.NoError(t, writer.Close())
+		require.NoError(t, err)
+
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		assert.Equal(t, data+"\n", string(content))
+	})
+
+	t.Run("escaped on a terminal", func(t *testing.T) {
+		user, program, err := pty.Open()
+		require.NoError(t, err)
+
+		defer func() {
+			_ = program.Close()
+			_ = user.Close()
+		}()
+
+		require.NoError(t, (&executionContext{outputFile: program}).PrintToFile(data))
+
+		// The terminal adds a carriage return of its own before every newline.
+		want := `a\u001b[2Jb\u000dc\u009b` + "\r\r\n\té\r\n"
+		shown := make([]byte, len(want))
+
+		_, err = io.ReadFull(user, shown)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(shown))
+	})
 }
 
 func TestExecutionContext_FormatMessage(t *testing.T) {
