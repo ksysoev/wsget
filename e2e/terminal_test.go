@@ -23,6 +23,7 @@ const (
 	keyCtrlC = "\x03"
 	keyCtrlD = "\x04"
 	keyCtrlR = "\x12"
+	keyCtrlU = "\x15"
 )
 
 // The codes wsget sends to hide and show the cursor. The cursor is shown only in an editor and after the session.

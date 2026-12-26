@@ -57,6 +57,8 @@ func NewEditor(output io.Writer, hist HistoryRepo, isSingleLine bool, opts ...Op
 		fuzzyPicker:     NewFuzzyPicker(output, hist),
 	}
 
+	e.content.width = func() int { return terminalWidth(output) }
+
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -400,5 +402,14 @@ func WithOpenHook(hook func(io.Writer) error) Option {
 func WithCloseHook(hook func(io.Writer) error) Option {
 	return func(ed *Editor) {
 		ed.onClose = hook
+	}
+}
+
+// WithPrompt sets the prompt that is in the same row as the beginning of the text. The onOpen function must write it too.
+// It takes a prompt of type string, without escape codes and line breaks.
+// It returns an Option function to set the prompt.
+func WithPrompt(prompt string) Option {
+	return func(ed *Editor) {
+		ed.content.prompt = prompt
 	}
 }
