@@ -49,6 +49,9 @@ func runWsget(t *testing.T, args ...string) result {
 		"WSGET_CONFIG_DIR="+t.TempDir(),
 		// Without this, a binary built with the race detector sleeps for a second when it exits.
 		"GORACE=atexit_sleep_ms=0",
+		// The caller's environment must not turn colours off: only the missing terminal may.
+		"NO_COLOR=",
+		"TERM=xterm-256color",
 	)
 
 	err := cmd.Run()

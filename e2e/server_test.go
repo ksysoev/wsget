@@ -13,7 +13,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-// message is a WebSocket message received by a server.
+// message is a WebSocket message received or sent by a server.
 type message struct {
 	data string
 	kind websocket.MessageType
@@ -25,14 +25,29 @@ type behaviour func(ctx context.Context, s *server, c *websocket.Conn)
 
 // server is a local WebSocket server that records the messages it receives.
 type server struct {
-	url      string
-	received []message
-	mu       sync.Mutex
+	handshake http.Header
+	url       string
+	received  []message
+	mu        sync.Mutex
 }
 
 // startServer starts a WebSocket server on localhost that serves every connection with serve.
 // The server stops when the test ends, after all its connections are done.
 func startServer(t *testing.T, serve behaviour) *server {
+	t.Helper()
+
+	return start(t, serve, httptest.NewServer)
+}
+
+// startTLSServer is startServer for wss: the server has a self-signed certificate.
+func startTLSServer(t *testing.T, serve behaviour) *server {
+	t.Helper()
+
+	return start(t, serve, httptest.NewTLSServer)
+}
+
+// start serves every WebSocket connection with serve, on the HTTP server that listen creates.
+func start(t *testing.T, serve behaviour, listen func(http.Handler) *httptest.Server) *server {
 	t.Helper()
 
 	// The context of the test is cancelled just before its cleanups run, which ends the connections.
@@ -42,9 +57,11 @@ func startServer(t *testing.T, serve behaviour) *server {
 	// httptest.Server.Close does not wait for the handlers of WebSocket connections.
 	var handlers sync.WaitGroup
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := listen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()
+
+		s.recordHandshake(r.Header)
 
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -66,6 +83,22 @@ func startServer(t *testing.T, serve behaviour) *server {
 	s.url = "ws" + strings.TrimPrefix(srv.URL, "http")
 
 	return s
+}
+
+// recordHandshake keeps the headers of the latest handshake request.
+func (s *server) recordHandshake(h http.Header) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.handshake = h.Clone()
+}
+
+// headers returns the headers of the latest handshake request, or nil if there was none.
+func (s *server) headers() http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.handshake
 }
 
 // read waits for the next message on c and records it.
@@ -94,6 +127,16 @@ func (s *server) messages() []message {
 	return append([]message(nil), s.received...)
 }
 
+// text returns a text message with data.
+func text(data string) message {
+	return message{kind: websocket.MessageText, data: data}
+}
+
+// binary returns a binary message with data.
+func binary(data string) message {
+	return message{kind: websocket.MessageBinary, data: data}
+}
+
 // echo is the behaviour of a server that sends every message back until the client disconnects.
 func echo(ctx context.Context, s *server, c *websocket.Conn) {
 	for {
@@ -105,5 +148,29 @@ func echo(ctx context.Context, s *server, c *websocket.Conn) {
 		if err := c.Write(ctx, msg.kind, []byte(msg.data)); err != nil {
 			return
 		}
+	}
+}
+
+// greet returns the behaviour of a server that sends greeting right after the handshake and then echoes.
+func greet(greeting string) behaviour {
+	return func(ctx context.Context, s *server, c *websocket.Conn) {
+		if err := c.Write(ctx, websocket.MessageText, []byte(greeting)); err != nil {
+			return
+		}
+
+		echo(ctx, s, c)
+	}
+}
+
+// push returns the behaviour of a server that sends msgs and closes the connection normally.
+func push(msgs ...message) behaviour {
+	return func(ctx context.Context, _ *server, c *websocket.Conn) {
+		for _, msg := range msgs {
+			if err := c.Write(ctx, msg.kind, []byte(msg.data)); err != nil {
+				return
+			}
+		}
+
+		_ = c.Close(websocket.StatusNormalClosure, "")
 	}
 }
