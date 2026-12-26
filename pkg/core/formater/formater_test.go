@@ -175,6 +175,48 @@ func TestFormat_KeepsNumbers(t *testing.T) {
 	}
 }
 
+func TestFormat_EscapesKeys(t *testing.T) {
+	formater := NewFormat()
+
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "quote", data: `{"k\"x":1}`, want: "{\n  \"k\\\"x\": 1\n}"},
+		{name: "backslash", data: `{"k\\x":1}`, want: "{\n  \"k\\\\x\": 1\n}"},
+		{name: "line break", data: `{"k\nx":1}`, want: "{\n  \"k\\nx\": 1\n}"},
+		{name: "control character", data: `{"k\u001bx":1}`, want: "{\n  \"k\\u001bx\": 1\n}"},
+		{name: "nested object", data: `{"a":{"k\"x":1}}`, want: "{\n  \"a\": {\n    \"k\\\"x\": 1\n  }\n}"},
+		{name: "object in a list", data: `[{"k\"x":1}]`, want: "[\n  {\n    \"k\\\"x\": 1\n  }\n]"},
+		{name: "nothing to escape", data: `{"<é&%s>":1}`, want: "{\n  \"<é&%s>\": 1\n}"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, msgType := range []core.MessageType{core.Request, core.Response} {
+				message, err := formater.FormatMessage(msgType, tt.data)
+				assert.NoError(t, err)
+				assert.Equal(t, tt.want, message)
+				assert.JSONEq(t, tt.data, message)
+			}
+		})
+	}
+}
+
+func TestJSONFormat_EscapesKeysOnlyInOutput(t *testing.T) {
+	jsonFormat := NewJSONFormat()
+	data := map[string]any{`k"x`: []any{map[string]any{`a\b`: "v"}}}
+
+	_, err := jsonFormat.FormatRequest(data)
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]any{`k"x`: []any{map[string]any{`a\b`: "v"}}}, data)
+
+	file, err := jsonFormat.FormatForFile(data)
+	assert.NoError(t, err)
+	assert.Equal(t, `{"k\"x":[{"a\\b":"v"}]}`, file)
+}
+
 func TestFormat_TextAfterJSONValue(t *testing.T) {
 	formater := NewFormat()
 
