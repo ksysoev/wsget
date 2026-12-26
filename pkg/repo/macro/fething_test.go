@@ -340,6 +340,50 @@ func TestDownload_KeepsURLSecretsOutOfFile(t *testing.T) {
 	assert.Equal(t, httpServ.URL+"/macro.yaml", cfg.Source)
 }
 
+func TestDownload_KeepsURLSecretsFromRedirectTargets(t *testing.T) {
+	const validConfig = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
+
+	type request struct {
+		url     string
+		referer []string
+		hasAuth bool
+	}
+
+	requests := make(chan request, 3)
+
+	// serve starts a server that records every request before it answers with handler, and returns its URL.
+	serve := func(handler http.HandlerFunc) string {
+		httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, hasAuth := r.BasicAuth()
+			requests <- request{url: r.URL.String(), referer: r.Header.Values("Referer"), hasAuth: hasAuth}
+
+			handler(w, r)
+		}))
+		t.Cleanup(httpServ.Close)
+
+		return httpServ.URL
+	}
+
+	last := serve(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, validConfig) })
+	middle := serve(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, last+"/last.yaml", http.StatusFound)
+	})
+	first := serve(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, middle+"/middle.yaml?signature=SECRET", http.StatusFound)
+	})
+
+	path := filepath.Join(t.TempDir(), "macro.yaml")
+	host := strings.TrimPrefix(first, "http://")
+
+	require.NoError(t, Download(context.Background(), path, "http://alice:PASSWORD@"+host+"/first.yaml?token=SECRET"))
+	assert.FileExists(t, path)
+
+	require.Len(t, requests, 3)
+	assert.Equal(t, request{url: "/first.yaml?token=SECRET", hasAuth: true}, <-requests)
+	assert.Equal(t, request{url: "/middle.yaml?signature=SECRET"}, <-requests)
+	assert.Equal(t, request{url: "/last.yaml"}, <-requests)
+}
+
 func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 	const (
 		invalidURL = "fail to download macro: invalid URL: it must look like https://example.com/macro.yaml, " +

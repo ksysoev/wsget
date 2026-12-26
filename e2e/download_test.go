@@ -125,6 +125,26 @@ func TestDownload_KeepsURLSecretsPrivate(t *testing.T) {
 	assert.NotContains(t, string(saved), "SECRET")
 }
 
+func TestDownload_KeepsURLSecretsFromRedirectTarget(t *testing.T) {
+	configDir := t.TempDir()
+	headers := make(chan http.Header, 1)
+
+	target := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header
+
+		_, _ = io.WriteString(w, macroFile(serverDomain, "greet", "send hello"))
+	})
+	url := serveHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+"/greet.yaml", http.StatusFound)
+	})
+
+	res := runWsgetIn(t, configDir, "download", url+"/greet.yaml?token=SECRET", "-n", "greet.yaml")
+
+	assertSuccess(t, res, "")
+	assert.FileExists(t, macroPath(configDir, "greet.yaml"))
+	assert.NotContains(t, <-headers, "Referer")
+}
+
 func TestDownload_KeepsURLSecretsOutOfErrors(t *testing.T) {
 	// Nothing listens on this address, so it refuses connections.
 	const refused = "127.0.0.1:1"
