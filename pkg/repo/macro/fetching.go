@@ -112,7 +112,8 @@ func download(ctx context.Context, path, rawURL string, timeout time.Duration) e
 
 // checkDuplicates checks that the macros of repo can be saved to path next to the other macro files of its directory.
 // Sessions refuse to start when two files define the same macro for their host.
-// The file at path itself is not checked, because it is replaced. A file that cannot be loaded is skipped:
+// The file at path itself is not checked, because it is replaced. A duplicate that it already has with another file
+// is accepted, so that a file in use can always be updated. A file that cannot be loaded is skipped:
 // sessions already report it, and it must not prevent a download.
 // It returns an error if the directory cannot be read or another file defines one of the macros for the same domain.
 func checkDuplicates(path string, repo *Repo) error {
@@ -129,6 +130,8 @@ func checkDuplicates(path string, repo *Repo) error {
 		return fmt.Errorf("fail to check macro file: %w", err)
 	}
 
+	replaced := loadReplaced(path)
+
 	for _, entry := range entries {
 		if !isMacroFile(entry) {
 			continue
@@ -144,12 +147,28 @@ func checkDuplicates(path string, repo *Repo) error {
 			continue
 		}
 
-		if name, ok := repo.findDuplicate(other); ok {
-			return fmt.Errorf("macro %q is already defined for the same domain in file %q", name, entry.Name())
+		if name, host, ok := repo.findDuplicate(other, replaced); ok {
+			return fmt.Errorf("macro %q is already defined for %q in file %q", name, host, entry.Name())
 		}
 	}
 
 	return nil
+}
+
+// loadReplaced returns the macros of the file at path that a download is about to replace.
+// It returns an empty Repo if there is no such file or it cannot be loaded. Only a regular file is read:
+// path can be a symbolic link to a device, and reading that can block.
+func loadReplaced(path string) *Repo {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return New(nil)
+	}
+
+	repo, err := LoadFromFile(path)
+	if err != nil {
+		return New(nil)
+	}
+
+	return repo
 }
 
 // sourceURL returns the address to record as the source of a macro file downloaded from u.

@@ -201,7 +201,7 @@ func TestDownload_RejectsDuplicateMacro(t *testing.T) {
 
 	res := runWsgetIn(t, configDir, "download", url, "-n", "two.yaml")
 
-	assertFailure(t, res, `macro "greet" is already defined for the same domain in file "one.yaml"`)
+	assertFailure(t, res, `macro "greet" is already defined for "`+serverDomain+`" in file "one.yaml"`)
 	assert.NoFileExists(t, macroPath(configDir, "two.yaml"))
 
 	// The same file name replaces the file.

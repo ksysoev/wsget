@@ -528,8 +528,9 @@ func TestDownload_DuplicateMacro(t *testing.T) {
 	const (
 		downloaded   = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  test: [\"exit\"]\n"
 		otherMacro   = "version: 1\ndomains: [\"example.com\"]\nmacro:\n  other: [\"exit\"]\n"
+		subdomain    = "version: 1\ndomains: [\"api.example.com\"]\nmacro:\n  test: [\"exit\"]\n"
 		otherDomain  = "version: 1\ndomains: [\"example.org\"]\nmacro:\n  test: [\"exit\"]\n"
-		duplicateErr = `fail to save macro: macro "test" is already defined for the same domain in file `
+		duplicateErr = `fail to save macro: macro "test" is already defined for "example.com" in file `
 	)
 
 	httpServ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -555,6 +556,7 @@ func TestDownload_DuplicateMacro(t *testing.T) {
 			expectedErr: duplicateErr + `"one.yaml"`,
 		},
 		{name: "replaced file", files: map[string]string{"macro.yaml": downloaded}},
+		{name: "replaced file with the same duplicate", files: map[string]string{"macro.yaml": downloaded, "one.yaml": subdomain}},
 		{name: "broken replaced file", files: map[string]string{"macro.yaml": "broken"}},
 		{name: "other macro", files: map[string]string{"one.yaml": otherMacro}},
 		{name: "other domain", files: map[string]string{"one.yaml": otherDomain}},

@@ -77,42 +77,33 @@ func (m *Repo) matchesHost(host string) bool {
 }
 
 // findDuplicate looks for a macro that both m and other define for the same host.
-// It returns the name of the macro, the first one in alphabetical order, and true if there is one.
-// Both repos cannot be merged for that host.
-func (m *Repo) findDuplicate(other *Repo) (string, bool) {
-	if !m.sharesHost(other) {
-		return "", false
-	}
-
+// It leaves out the duplicates that replaced, the repo that m takes the place of, already has with other for that host.
+// It returns the name of the macro and the host, and true if there is one. The host "*.example.com" stands for any subdomain.
+func (m *Repo) findDuplicate(other, replaced *Repo) (name, host string, ok bool) {
 	names := m.GetNames()
 	slices.Sort(names)
 
-	for _, name := range names {
-		if _, ok := other.macro[name]; ok {
-			return name, true
+	// Domains only narrow down to subdomains, so when a host matches both repos, one of their own domains does too.
+	for _, domain := range slices.Concat(m.domains, other.domains) {
+		host := domain
+		if strings.HasPrefix(domain, ".") {
+			host = "*" + domain
 		}
-	}
 
-	return "", false
-}
+		if !m.matchesHost(host) || !other.matchesHost(host) {
+			continue
+		}
 
-// sharesHost reports whether there can be a host that matches both m and other.
-// That is so when they have a domain in common, or when a domain of one is a subdomain of a domain of the other.
-// A leading dot makes no difference, because a domain with and without it both match the subdomains.
-func (m *Repo) sharesHost(other *Repo) bool {
-	for _, a := range m.domains {
-		a = "." + strings.TrimPrefix(a, ".")
-
-		for _, b := range other.domains {
-			b = "." + strings.TrimPrefix(b, ".")
-
-			if strings.HasSuffix(a, b) || strings.HasSuffix(b, a) {
-				return true
+		for _, name := range names {
+			if other.macro[name] == nil || (replaced.macro[name] != nil && replaced.matchesHost(host)) {
+				continue
 			}
+
+			return name, host, true
 		}
 	}
 
-	return false
+	return "", "", false
 }
 
 // Get returns the Executer associated with the given name, or an error if the name is not found.

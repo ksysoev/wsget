@@ -2,6 +2,7 @@ package macro
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/ksysoev/wsget/pkg/core"
@@ -596,41 +597,53 @@ func TestMacro_LoadMacroForDomain_HostMatching(t *testing.T) {
 }
 
 func TestRepo_FindDuplicate(t *testing.T) {
+	// newRepo returns a repo for the domains, separated by spaces, that defines the macros, separated by spaces.
+	newRepo := func(t *testing.T, domains, macros string) *Repo {
+		t.Helper()
+
+		repo := New(strings.Fields(domains))
+		for _, name := range strings.Fields(macros) {
+			require.NoError(t, repo.AddCommands(name, []string{"exit"}))
+		}
+
+		return repo
+	}
+
 	tests := []struct {
-		name    string
-		want    string
-		domains []string
-		other   []string
-		macros  []string
+		name     string
+		domains  string
+		other    string
+		macros   string
+		replaced string // domains of the replaced file, which defines the macro a
+		want     string
+		wantHost string
 	}{
-		{name: "same domain", domains: []string{"example.com"}, other: []string{"example.com"}, macros: []string{"b"}, want: "b"},
-		{name: "first name in order", domains: []string{"example.com"}, other: []string{"example.com"}, macros: []string{"c", "b", "a"}, want: "a"},
-		{name: "other macro", domains: []string{"example.com"}, other: []string{"example.com"}, macros: []string{"d"}},
-		{name: "subdomain", domains: []string{"api.example.com"}, other: []string{"example.com"}, macros: []string{"a"}, want: "a"},
-		{name: "parent domain", domains: []string{"example.com"}, other: []string{"api.example.com"}, macros: []string{"a"}, want: "a"},
-		{name: "leading dot", domains: []string{".example.com"}, other: []string{"example.com"}, macros: []string{"a"}, want: "a"},
-		{name: "leading dot and a subdomain", domains: []string{"api.example.com"}, other: []string{".example.com"}, macros: []string{"a"}, want: "a"},
-		{name: "one domain of many", domains: []string{"a.com", "b.com"}, other: []string{"c.com", "b.com"}, macros: []string{"a"}, want: "a"},
-		{name: "unrelated domain", domains: []string{"example.com"}, other: []string{"example.org"}, macros: []string{"a"}},
-		{name: "domain with the same ending", domains: []string{"example.com"}, other: []string{"notexample.com"}, macros: []string{"a"}},
-		{name: "sibling subdomains", domains: []string{"a.example.com"}, other: []string{"b.example.com"}, macros: []string{"a"}},
+		{name: "same domain", domains: "example.com", other: "example.com", macros: "b", want: "b", wantHost: "example.com"},
+		{name: "first name in order", domains: "example.com", other: "example.com", macros: "c b a", want: "a", wantHost: "example.com"},
+		{name: "other macro", domains: "example.com", other: "example.com", macros: "d"},
+		{name: "subdomain", domains: "api.example.com", other: "example.com", macros: "a", want: "a", wantHost: "api.example.com"},
+		{name: "parent domain", domains: "example.com", other: "api.example.com", macros: "a", want: "a", wantHost: "api.example.com"},
+		{name: "leading dot", domains: ".example.com", other: "example.com", macros: "a", want: "a", wantHost: "*.example.com"},
+		{name: "two leading dots", domains: ".example.com", other: ".example.com", macros: "a", want: "a", wantHost: "*.example.com"},
+		{name: "leading dot and a subdomain", domains: "api.example.com", other: ".example.com", macros: "a", want: "a", wantHost: "api.example.com"},
+		{name: "one domain of many", domains: "a.com b.com", other: "c.com b.com", macros: "a", want: "a", wantHost: "b.com"},
+		{name: "unrelated domain", domains: "example.com", other: "example.org", macros: "a"},
+		{name: "domain with the same ending", domains: "example.com", other: "notexample.com", macros: "a"},
+		{name: "sibling subdomains", domains: "a.example.com", other: "b.example.com", macros: "a"},
+		{name: "duplicate of the replaced file", domains: "example.com", other: "api.example.com", macros: "a", replaced: "example.com"},
+		{name: "new macro in the update", domains: "example.com", other: "api.example.com", macros: "a b", replaced: "example.com", want: "b", wantHost: "api.example.com"},
+		{name: "wider domain in the update", domains: "example.com", other: "example.com", macros: "a", replaced: "api.example.com", want: "a", wantHost: "example.com"},
+		{name: "domain itself in the update", domains: "example.com", other: "example.com", macros: "a", replaced: ".example.com", want: "a", wantHost: "example.com"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo, other := New(tt.domains), New(tt.other)
+			repo := newRepo(t, tt.domains, "a b c")
 
-			for _, name := range []string{"a", "b", "c"} {
-				require.NoError(t, repo.AddCommands(name, []string{"exit"}))
-			}
+			name, host, ok := repo.findDuplicate(newRepo(t, tt.other, tt.macros), newRepo(t, tt.replaced, "a"))
 
-			for _, name := range tt.macros {
-				require.NoError(t, other.AddCommands(name, []string{"exit"}))
-			}
-
-			got, ok := repo.findDuplicate(other)
-
-			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want, name)
+			assert.Equal(t, tt.wantHost, host)
 			assert.Equal(t, tt.want != "", ok)
 		})
 	}

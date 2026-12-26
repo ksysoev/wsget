@@ -222,7 +222,7 @@ macro:
         - wait 5
 ```
 
-Two files that match the same hostname cannot define a macro with the same name: `wsget` then refuses to connect. For this reason `wsget download` does not save a file with a macro that another file already defines for the same domain. To update a downloaded file, download it again with the same file name.
+Two files that match the same hostname cannot define a macro with the same name: `wsget` then refuses to connect. For this reason `wsget download` does not save a file that would add such a conflict. To update a downloaded file, download it again with the same file name.
 
 ### Primitive commands
 
