@@ -50,7 +50,9 @@ type Connection struct {
 }
 
 type Options struct {
-	Output              io.Writer
+	Output io.Writer
+	// Warnings is where warnings go that do not stop the connection. They are dropped if it is nil.
+	Warnings            io.Writer
 	UserAgent           string
 	Headers             []string
 	MaxMessageSize      int64
@@ -78,7 +80,7 @@ func New(wsURL string, opts *Options) (*Connection, error) {
 
 	httpCli := &http.Client{
 		Transport:     newRequestLogger(opts.Output, opts.SkipSSLVerification),
-		CheckRedirect: checkRedirect,
+		CheckRedirect: newRedirectCheck(opts.Warnings),
 		Timeout:       opts.Timeout,
 	}
 
@@ -161,6 +163,8 @@ func (c *Connection) SetOnMessage(onMessage func(context.Context, []byte, bool))
 // It returns an error if the onMessage callback is not set, the connection attempt fails,
 // or if a connection is already established.
 // It follows at most 9 redirects, and a server that the handshake is redirected to does not learn the URL that redirected to it.
+// After a redirect to another host or port, or from wss to ws, the headers of the user are no longer sent, except Referer,
+// User-Agent and Origin. A redirect from ws to wss on the default ports of the same host keeps them.
 // The error of a failed attempt shows a URL only without credentials, query string and fragment, because these can hold secrets.
 // The method locks the connection during setup to ensure thread safety and sets the configured read limit on the WebSocket.
 func (c *Connection) Connect(ctx context.Context) error {
