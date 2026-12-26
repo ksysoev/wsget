@@ -102,6 +102,10 @@ func (fp *FuzzyPicker) handlePickerKey(e core.KeyEvent, state *pickerState) (res
 	case core.KeyCtrlU:
 		return fp.handleClearQuery(state)
 
+	case core.KeySpace:
+		// The keyboard sends a space as a key without a rune.
+		return fp.handleCharInput(core.KeyEvent{Rune: ' '}, state)
+
 	default:
 		return fp.handleCharInput(e, state)
 	}
@@ -148,7 +152,7 @@ func (fp *FuzzyPicker) handleArrowDown(state *pickerState) (result string, done 
 			return "", true, err
 		}
 
-		if err := fp.highlightSelection(state.selectedIdx, matches); err != nil {
+		if err := fp.highlightSelection(state, matches); err != nil {
 			return "", true, err
 		}
 	}
@@ -208,7 +212,7 @@ func (fp *FuzzyPicker) updateDisplay(state *pickerState) error {
 		return err
 	}
 
-	return fp.highlightSelection(state.selectedIdx, matches)
+	return fp.highlightSelection(state, matches)
 }
 
 // render displays the fuzzy picker interface with current query and matches.
@@ -258,8 +262,8 @@ func (fp *FuzzyPicker) renderMatches(query string, matches []history.FuzzyMatch)
 	return err
 }
 
-// highlightSelection updates the display to show the selected item.
-func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.FuzzyMatch) error {
+// highlightSelection updates the display to show the selected item and leaves the cursor at the end of the query.
+func (fp *FuzzyPicker) highlightSelection(state *pickerState, matches []history.FuzzyMatch) error {
 	// Move to first match line
 	output := "\r\033[1B\033[K"
 
@@ -274,7 +278,7 @@ func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.Fuz
 		}
 
 		match := matches[i]
-		display := formatMatchLine(match, i == selectedIdx)
+		display := formatMatchLine(match, i == state.selectedIdx)
 		output += display
 
 		if i < displayCount-1 {
@@ -284,7 +288,7 @@ func (fp *FuzzyPicker) highlightSelection(selectedIdx int, matches []history.Fuz
 
 	// Move cursor back to query line
 	output += fmt.Sprintf("\033[%dA", displayCount)
-	output += "\r" + pickerPrompt
+	output += "\r" + pickerPrompt + state.query
 
 	_, err := fmt.Fprint(fp.output, output)
 

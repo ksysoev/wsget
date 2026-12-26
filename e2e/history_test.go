@@ -76,6 +76,32 @@ func TestHistory_FuzzySearchFindsRequest(t *testing.T) {
 	assert.Equal(t, []message{text("get balance")}, srv.messages())
 }
 
+func TestHistory_FuzzySearchKeepsSpaces(t *testing.T) {
+	srv := startServer(t, echo)
+	configDir := t.TempDir()
+
+	// Without the space in the query, the second request would be the better match.
+	saveRequests(t, configDir, "get balance", "getbalance")
+
+	term := startEditorIn(t, configDir, srv.url)
+
+	term.press(t, keyCtrlR)
+	term.waitFor(t, "fuzzy> ")
+	term.press(t, "get balance")
+	term.waitFor(t, "fuzzy> get balance")
+	term.waitFor(t, "> get balance")
+	// The only match is drawn once more as the selected one, and then the cursor goes back to the end of the query.
+	term.waitFor(t, "\x1b[1A\rfuzzy> get balance")
+
+	term.press(t, keyEnter)
+	term.waitFor(t, "\r\x1b[K\x1b[Jget balance")
+	term.pressEnter(t)
+	term.waitForReply(t, "get balance")
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text("get balance")}, srv.messages())
+}
+
 func TestHistory_TabCompletesWord(t *testing.T) {
 	srv := startServer(t, echo)
 	configDir := t.TempDir()
