@@ -18,6 +18,7 @@ const (
 	KeyCtrlB        Key = 2
 	KeyCtrlC        Key = 3
 	KeyCtrlD        Key = 4
+	KeyCtrlJ        Key = 10 // also a line feed in pasted text
 	KeyEnter        Key = 13
 	KeyCtrlS        Key = 19
 	KeyCtrlU        Key = 21

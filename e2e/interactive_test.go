@@ -90,6 +90,27 @@ func TestEditor_BackslashContinuesOnNextLine(t *testing.T) {
 	assert.Equal(t, []message{text("first line\nsecond line")}, srv.messages())
 }
 
+// TestEditor_LineFeedAddsLineBreak writes bare line feeds, which "tmux paste-buffer -r" sends for line breaks.
+func TestEditor_LineFeedAddsLineBreak(t *testing.T) {
+	srv := startServer(t, echo)
+
+	term := startEditor(t, srv.url)
+	term.press(t, "a\nb\n\nc")
+	term.waitFor(t, "a\r\nb\r\n\r\nc")
+
+	// After a pause it is Ctrl+J typed by hand.
+	time.Sleep(pasteGap)
+	term.press(t, "\n")
+	term.waitFor(t, "\r\n")
+	term.typeText(t, "d")
+
+	term.press(t, keyCtrlS)
+	term.waitFor(t, "<-")
+
+	term.quit(t, keyEsc)
+	assert.Equal(t, []message{text("a\nb\n\nc\nd")}, srv.messages())
+}
+
 func TestEditor_EscReturnsWithoutSending(t *testing.T) {
 	srv := startServer(t, echo)
 
@@ -222,11 +243,13 @@ func TestConnecting_CtrlCEndsSession(t *testing.T) {
 	tests := []struct {
 		name   string
 		before string
+		key    string
 		args   []string
 	}{
-		{name: "alone"},
-		{name: "after other keys", before: "hello" + keyEnter + keyCtrlD},
-		{name: "with a request", args: []string{"-r", "hello", "-w", "5"}},
+		{name: "alone", key: keyCtrlC},
+		{name: "in an extended form", key: keyKittyCtrlC},
+		{name: "after other keys", before: "hello" + keyEnter + keyCtrlD, key: keyCtrlC},
+		{name: "with a request", key: keyCtrlC, args: []string{"-r", "hello", "-w", "5"}},
 	}
 
 	for _, tt := range tests {
@@ -239,7 +262,7 @@ func TestConnecting_CtrlCEndsSession(t *testing.T) {
 
 			pressed := time.Now()
 
-			term.press(t, tt.before+keyCtrlC)
+			term.press(t, tt.before+tt.key)
 			res := term.wait(t)
 
 			assert.Less(t, time.Since(pressed), time.Second)
